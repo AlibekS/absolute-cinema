@@ -64,7 +64,7 @@ export function WatchPage() {
 
   const details = data?.details;
 
-  const { data: extRatings } = useExternalRatings({
+  const { data: extRatings, isLoading: isExtRatingsLoading } = useExternalRatings({
     mediaType,
     tmdbId: numericId,
     imdbId: details?.imdbId,
@@ -507,6 +507,7 @@ export function WatchPage() {
         <VideoPlayer
           details={details}
           kpId={kpId}
+          isKpLoading={isExtRatingsLoading}
           imdbRating={imdbScore}
           kpRating={kpScore}
         />

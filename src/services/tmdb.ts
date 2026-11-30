@@ -515,6 +515,7 @@ export async function searchMedia(query: string, page = 1): Promise<SearchMediaR
 }
 
 interface TmdbDetailResponse extends TmdbRawItem {
+  status?: string;
   tagline?: string;
   runtime?: number;
   episode_run_time?: number[];
@@ -705,6 +706,7 @@ export async function fetchMediaDetails(
 
   const details: MediaDetails = {
     ...base,
+    status: ruData.status ?? enData?.status,
     overview,
     tagline,
     imdbId: ruData.external_ids?.imdb_id ?? ruData.imdb_id ?? null,

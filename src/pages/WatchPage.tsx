@@ -34,6 +34,7 @@ import {
   getRatingBadgeClasses,
   getRatingTextColor,
 } from '../utils/rating';
+import { formatReleaseDateRu, isUnreleasedMedia } from '../utils/release';
 
 export function WatchPage() {
   const { type, id } = useParams<{ type: string; id: string }>();
@@ -122,6 +123,8 @@ export function WatchPage() {
   const kpId = extRatings?.kpId ?? details.kpId ?? null;
   const tmdbScore = details.voteAverage > 0 ? details.voteAverage : null;
   const mainTrailer = details.videos[0] ?? null;
+  const isUnreleased = isUnreleasedMedia(details);
+  const premiereDateLabel = formatReleaseDateRu(details.releaseDate);
 
   const mediaPayload = {
     id: details.id,
@@ -187,6 +190,11 @@ export function WatchPage() {
                   {details.certification && (
                     <span className="rounded-md border border-white/15 px-2 py-0.5 text-[11px] font-bold text-zinc-300">
                       {details.certification}
+                    </span>
+                  )}
+                  {isUnreleased && (
+                    <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                      {premiereDateLabel ? `Скоро выйдет · ${premiereDateLabel}` : 'Скоро выйдет'}
                     </span>
                   )}
                 </div>
@@ -304,7 +312,7 @@ export function WatchPage() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E53935] px-5 text-sm font-bold text-white shadow-lg shadow-[#E53935]/20 transition-colors hover:bg-[#F44336]"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    <span>Смотреть</span>
+                    <span>{isUnreleased ? 'Смотреть трейлер' : 'Смотреть'}</span>
                   </a>
 
                   {/* Status Dropdown */}

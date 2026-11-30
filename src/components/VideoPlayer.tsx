@@ -2,11 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
+  CalendarClock,
   Check,
   ExternalLink,
+  Film,
   Loader2,
   Maximize2,
   Minimize2,
+  Play,
   Plus,
   RefreshCw,
   Server,
@@ -20,8 +23,10 @@ import {
   fetchRuPlayers,
   type RuPlayerSource,
 } from '../services/ruPlayers';
+import { getBackdropUrl } from '../services/tmdb';
 import { makeMediaKey, useUserStore } from '../store/useUserStore';
 import type { MediaDetails } from '../types/media';
+import { formatReleaseDateRu, isUnreleasedMedia } from '../utils/release';
 
 interface VideoPlayerProps {
   details: MediaDetails;
@@ -62,7 +67,13 @@ export function VideoPlayer({
   const [episode, setEpisode] = useState<number>(entry?.episode ?? 1);
   const [voiceover, setVoiceover] = useState<string>(entry?.voiceover ?? '');
   const [selectedTranslationId, setSelectedTranslationId] = useState<string>('');
+  const [selectedTrailerIndex, setSelectedTrailerIndex] = useState<number>(0);
   const [savedToast, setSavedToast] = useState(false);
+
+  const isUnreleased = isUnreleasedMedia(details);
+  const premiereDateLabel = formatReleaseDateRu(details.releaseDate);
+  const trailers = details.videos ?? [];
+  const activeTrailer = trailers[selectedTrailerIndex] ?? trailers[0] ?? null;
 
   const effectiveKpId = kpId ?? details.kpId ?? null;
 
@@ -78,6 +89,7 @@ export function VideoPlayer({
       setVoiceover('');
     }
     setSelectedTranslationId('');
+    setSelectedTrailerIndex(0);
   }, [details.id, details.mediaType, entry?.season, entry?.episode, entry?.voiceover]);
 
   useEffect(() => {
@@ -95,7 +107,7 @@ export function VideoPlayer({
 
   const isRuMode = activeBalancer.mode === 'ru-aggregator';
   const canQueryRuPlayers =
-    isRuMode && (Boolean(effectiveKpId || details.imdbId) || !isKpLoading);
+    !isUnreleased && isRuMode && (Boolean(effectiveKpId || details.imdbId) || !isKpLoading);
 
   const {
     data: ruSources = [],
@@ -250,6 +262,93 @@ export function VideoPlayer({
   };
 
   const origBalancer = PLAYER_BALANCERS.find((b) => b.id === 'orig-vidsrc') ?? PLAYER_BALANCERS[1];
+
+  // If the movie/series has not been released yet, do NOT show streaming balancers — show only the official trailer
+  if (isUnreleased) {
+    const backdropUrl = getBackdropUrl(details.backdropPath, 'w1280');
+    return (
+      <section
+        id="video-player-section"
+        className="relative scroll-mt-20 rounded-2xl border border-white/[0.08] bg-[#141821] p-3 sm:p-4"
+      >
+        <div className="mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-300">
+              <CalendarClock className="h-3.5 w-3.5" />
+              <span>{details.mediaType === 'tv' ? 'Сериал ещё не вышел' : 'Фильм ещё не вышел'}</span>
+            </span>
+            {premiereDateLabel && (
+              <span className="text-xs font-medium text-zinc-300">
+                Премьера: <span className="text-white">{premiereDateLabel}</span>
+              </span>
+            )}
+          </div>
+
+          {trailers.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {trailers.slice(0, 4).map((tr, idx) => (
+                <button
+                  key={tr.id}
+                  type="button"
+                  onClick={() => setSelectedTrailerIndex(idx)}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                    idx === selectedTrailerIndex
+                      ? 'border-[#E53935] bg-[#E53935] text-white'
+                      : 'border-white/10 bg-[#0B0D12] text-zinc-300 hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  <span>Трейлер {idx + 1}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black">
+          {activeTrailer ? (
+            <iframe
+              key={activeTrailer.key}
+              src={`https://www.youtube.com/embed/${activeTrailer.key}?rel=0`}
+              title={activeTrailer.name || `Трейлер: ${details.title}`}
+              className="h-full w-full border-0"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+              allowFullScreen
+            />
+          ) : (
+            <div className="relative flex h-full w-full flex-col items-center justify-center p-6 text-center">
+              {backdropUrl && (
+                <img
+                  src={backdropUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 blur-[2px]"
+                />
+              )}
+              <div className="relative flex max-w-md flex-col items-center gap-3">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/15 text-amber-300">
+                  <Film className="h-6 w-6" />
+                </span>
+                <p className="font-display text-base font-bold text-white sm:text-lg">
+                  Официальный трейлер ещё не опубликован
+                </p>
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  {premiereDateLabel
+                    ? `Ожидаемая дата премьеры — ${premiereDateLabel}. `
+                    : ''}
+                  Добавьте тайтл в «Буду смотреть», чтобы не пропустить выход на источниках.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <p className="mt-2.5 text-xs text-zinc-400">
+          Полноценный плеер станет доступен автоматически после выхода релиза на видео-источниках.
+        </p>
+      </section>
+    );
+  }
 
   return (
     <>
@@ -518,16 +617,53 @@ export function VideoPlayer({
               allowFullScreen
               referrerPolicy="origin"
             />
+          ) : activeTrailer ? (
+            <div className="flex h-full w-full flex-col bg-[#0B0D12]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#141821] px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>Релиз ещё не появился на RU-источниках — доступен трейлер</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleReload}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/10 bg-[#0B0D12] px-2.5 text-[11px] font-semibold text-zinc-200 hover:border-white/25"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Повторить
+                  </button>
+                  {origBalancer && (
+                    <button
+                      type="button"
+                      onClick={() => setPreferredPlayerId(origBalancer.id)}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#E53935] px-2.5 text-[11px] font-bold text-white hover:bg-[#F44336]"
+                    >
+                      <Subtitles className="h-3 w-3" />
+                      Оригинал + Субтитры
+                    </button>
+                  )}
+                </div>
+              </div>
+              <iframe
+                key={`fallback-trailer-${activeTrailer.key}`}
+                src={`https://www.youtube.com/embed/${activeTrailer.key}?rel=0`}
+                title={activeTrailer.name || `Трейлер: ${details.title}`}
+                className="w-full flex-1 border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowFullScreen
+              />
+            </div>
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#0B0D12] p-6 text-center">
               <AlertCircle className="h-8 w-8 text-amber-400" />
               <div className="max-w-md">
                 <p className="text-sm font-semibold text-zinc-100">
-                  Для этого тайтла не удалось найти RU-балансер
+                  Тайтл ещё не появился на RU-источниках
                 </p>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Возможно, русская озвучка ещё не вышла или сервер временно недоступен. Вы можете
-                  обновить список или открыть «Оригинал + Субтитры».
+                  Русская озвучка пока не добавлена на балансеры. Вы можете обновить поиск или
+                  проверить «Оригинал + Субтитры».
                 </p>
               </div>
               <div className="mt-1 flex flex-wrap justify-center gap-2">

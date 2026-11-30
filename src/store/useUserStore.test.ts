@@ -418,3 +418,61 @@ describe('audit regression guards', () => {
     expect(useUserStore.getState().syncError).toBeNull();
   });
 });
+
+describe('markAutoWatching & progress status rules', () => {
+  it('promotes null, watchlist, on_hold, and dropped into watching and reports previousStatus', () => {
+    // From absent entry (null)
+    const r1 = useUserStore.getState().markAutoWatching(payload(101));
+    expect(r1).toEqual({ promoted: true, previousStatus: null });
+    expect(useUserStore.getState().entries['movie:101']?.status).toBe('watching');
+
+    // From watchlist
+    useUserStore.getState().setMediaStatus(payload(102), 'watchlist');
+    const r2 = useUserStore.getState().markAutoWatching(payload(102));
+    expect(r2).toEqual({ promoted: true, previousStatus: 'watchlist' });
+    expect(useUserStore.getState().entries['movie:102']?.status).toBe('watching');
+
+    // From on_hold
+    useUserStore.getState().setMediaStatus(payload(103), 'on_hold');
+    const r3 = useUserStore.getState().markAutoWatching(payload(103));
+    expect(r3).toEqual({ promoted: true, previousStatus: 'on_hold' });
+    expect(useUserStore.getState().entries['movie:103']?.status).toBe('watching');
+
+    // From dropped
+    useUserStore.getState().setMediaStatus(payload(104), 'dropped');
+    const r4 = useUserStore.getState().markAutoWatching(payload(104));
+    expect(r4).toEqual({ promoted: true, previousStatus: 'dropped' });
+    expect(useUserStore.getState().entries['movie:104']?.status).toBe('watching');
+  });
+
+  it('never overrides completed status during auto-watching or manual progress updates', () => {
+    useUserStore.getState().setMediaStatus(payload(105), 'completed');
+
+    const res = useUserStore.getState().markAutoWatching(payload(105));
+    expect(res).toEqual({ promoted: false, previousStatus: 'completed' });
+    expect(useUserStore.getState().entries['movie:105']?.status).toBe('completed');
+
+    useUserStore.getState().updateProgress(payload(105), {
+      season: 2,
+      episode: 3,
+      markWatching: true,
+    });
+    expect(useUserStore.getState().entries['movie:105']?.status).toBe('completed');
+    expect(useUserStore.getState().entries['movie:105']?.season).toBe(2);
+    expect(useUserStore.getState().entries['movie:105']?.episode).toBe(3);
+  });
+
+  it('promotes watchlist to watching on updateProgress(markWatching: true) and keeps already-watching unpromoted', () => {
+    useUserStore.getState().setMediaStatus(payload(106), 'watchlist');
+    useUserStore.getState().updateProgress(payload(106), {
+      season: 1,
+      episode: 2,
+      markWatching: true,
+    });
+    expect(useUserStore.getState().entries['movie:106']?.status).toBe('watching');
+
+    const again = useUserStore.getState().markAutoWatching(payload(106), { season: 1, episode: 3 });
+    expect(again).toEqual({ promoted: false, previousStatus: 'watching' });
+    expect(useUserStore.getState().entries['movie:106']?.episode).toBe(3);
+  });
+});

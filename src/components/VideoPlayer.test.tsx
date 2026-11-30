@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/ruPlayers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/ruPlayers')>();
@@ -30,8 +30,22 @@ beforeEach(() => {
   ]);
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 function playerSrc(): string {
   return screen.getByTitle(/^Плеер:/).getAttribute('src') ?? '';
+}
+
+function dispatchIframeMessage(iframe: HTMLIFrameElement, data: unknown) {
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data,
+      source: iframe.contentWindow,
+    })
+  );
 }
 
 describe('VideoPlayer voiceover selection', () => {
@@ -90,5 +104,123 @@ describe('VideoPlayer voiceover selection', () => {
   it('limits the voiceover note to the database length', () => {
     renderWithProviders(<VideoPlayer details={makeTvDetails()} kpId={464963} />);
     expect(screen.getByLabelText(/Студия озвучки/).getAttribute('maxLength')).toBe('120');
+  });
+});
+
+describe('VideoPlayer auto-watching & episode sync', () => {
+  it('auto-adds title to watching after 5s of postMessage play, cancels on early pause, and supports undo', async () => {
+    renderWithProviders(<VideoPlayer details={makeTvDetails()} kpId={464963} />);
+    const iframe = (await screen.findByTitle(/^Плеер:/)) as HTMLIFrameElement;
+
+    vi.useFakeTimers();
+
+    // Play -> early pause cancels the timer
+    act(() => {
+      dispatchIframeMessage(iframe, { key: 'kodik_player_play' });
+      vi.advanceTimersByTime(2000);
+      dispatchIframeMessage(iframe, { key: 'kodik_player_pause' });
+      vi.advanceTimersByTime(5000);
+    });
+    expect(useUserStore.getState().entries['tv:1399']).toBeUndefined();
+
+    // Play for 5s -> auto-adds to 'watching' and shows Undo toast
+    act(() => {
+      dispatchIframeMessage(iframe, { key: 'kodik_player_play' });
+      vi.advanceTimersByTime(5000);
+    });
+
+    expect(useUserStore.getState().entries['tv:1399']).toMatchObject({
+      status: 'watching',
+      season: 1,
+      episode: 1,
+    });
+    expect(screen.getByRole('status').textContent).toMatch(/Добавлено в список «Смотрю»/);
+
+    // Undo rolls back and suppresses re-adding during the same session
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(useUserStore.getState().entries['tv:1399']).toBeUndefined();
+
+    act(() => {
+      dispatchIframeMessage(iframe, { key: 'kodik_player_play' });
+      vi.advanceTimersByTime(6000);
+    });
+    expect(useUserStore.getState().entries['tv:1399']).toBeUndefined();
+  });
+
+  it('falls back to iframe focus detection on window.blur and cancels if tab becomes hidden', async () => {
+    useUserStore.getState().setMediaStatus(
+      {
+        id: 1399,
+        mediaType: 'tv',
+        title: 'Игра престолов',
+        posterPath: null,
+        releaseYear: '2011',
+      },
+      'watchlist'
+    );
+
+    renderWithProviders(<VideoPlayer details={makeTvDetails()} kpId={464963} />);
+    const iframe = (await screen.findByTitle(/^Плеер:/)) as HTMLIFrameElement;
+
+    vi.useFakeTimers();
+    vi.spyOn(document, 'activeElement', 'get').mockReturnValue(iframe);
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+
+    // Tab hides before 5s -> timer cancelled, stays in watchlist
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      vi.advanceTimersByTime(2000);
+      visibilitySpy.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(5000);
+    });
+    expect(useUserStore.getState().entries['tv:1399']?.status).toBe('watchlist');
+
+    // Visible tab + click inside iframe + 5s -> promotes watchlist to watching
+    act(() => {
+      visibilitySpy.mockReturnValue('visible');
+      window.dispatchEvent(new Event('blur'));
+      vi.advanceTimersByTime(5000);
+    });
+    expect(useUserStore.getState().entries['tv:1399']?.status).toBe('watching');
+  });
+
+  it('tracks episode changes from postMessage without reloading the iframe', async () => {
+    renderWithProviders(<VideoPlayer details={makeTvDetails()} kpId={464963} />);
+    const iframe = (await screen.findByTitle(/^Плеер:/)) as HTMLIFrameElement;
+    const initialSrc = iframe.getAttribute('src');
+
+    act(() => {
+      dispatchIframeMessage(iframe, {
+        key: 'kodik_player_current_episode',
+        value: { season: 2, episode: 4, translation: { title: 'LostFilm' } },
+      });
+    });
+
+    expect(useUserStore.getState().entries['tv:1399']).toMatchObject({
+      status: 'watching',
+      season: 2,
+      episode: 4,
+      voiceover: 'LostFilm',
+    });
+    // Same iframe element and URL — no mid-playback reload
+    expect(screen.getByTitle(/^Плеер:/)).toBe(iframe);
+    expect(iframe.getAttribute('src')).toBe(initialSrc);
+  });
+
+  it('marks title as completed via quick button under the player and suppresses re-adding', async () => {
+    renderWithProviders(<VideoPlayer details={makeTvDetails()} kpId={464963} />);
+    const iframe = (await screen.findByTitle(/^Плеер:/)) as HTMLIFrameElement;
+
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByRole('button', { name: /Закончил просмотр/ }));
+    expect(useUserStore.getState().entries['tv:1399']?.status).toBe('completed');
+
+    act(() => {
+      dispatchIframeMessage(iframe, { key: 'kodik_player_play' });
+      vi.advanceTimersByTime(6000);
+    });
+    expect(useUserStore.getState().entries['tv:1399']?.status).toBe('completed');
   });
 });

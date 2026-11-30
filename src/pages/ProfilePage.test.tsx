@@ -98,3 +98,41 @@ describe('ProfilePage sync status', () => {
     expect(screen.queryByText(/облачная синхронизация активна/)).toBeNull();
   });
 });
+
+describe('ProfilePage Watching list UX', () => {
+  it('shows Season/Episode badge, resume link, and 1-click complete action for watching TV shows', () => {
+    useUserStore.setState({
+      entries: {
+        'tv:1399': {
+          key: 'tv:1399',
+          id: 1399,
+          mediaType: 'tv',
+          title: 'Игра престолов',
+          originalTitle: 'Game of Thrones',
+          posterPath: null,
+          releaseYear: '2011',
+          status: 'watching',
+          isFavorite: false,
+          personalRating: null,
+          season: 3,
+          episode: 9,
+          voiceover: 'LostFilm',
+          addedAt: 1,
+          updatedAt: 2,
+        },
+      },
+    });
+
+    renderWithProviders(<ProfilePage />, { url: '/profile' });
+
+    expect(screen.getByText('Сезон 3 · Серия 9')).toBeTruthy();
+    expect(screen.getByText('LostFilm')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Продолжить' }).getAttribute('href')).toBe(
+      '/watch/tv/1399?resume=1'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Закончил просмотр' }));
+    expect(useUserStore.getState().entries['tv:1399']?.status).toBe('completed');
+    expect(screen.queryByText('Игра престолов')).toBeNull();
+  });
+});

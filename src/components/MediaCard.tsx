@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Film, Plus, Play } from 'lucide-react';
+import { Check, Film, Plus, Play, X } from 'lucide-react';
 import { getPrimaryGenreLabel } from '../config/genres';
 import { getCachedRating } from '../services/ratings';
 import { getPosterUrl } from '../services/tmdb';
@@ -8,10 +8,17 @@ import { makeMediaKey, useUserStore } from '../store/useUserStore';
 import type { MediaItem } from '../types/media';
 import { formatRating, getRatingBadgeClasses } from '../utils/rating';
 
+export interface MediaCardWatchingActions {
+  onComplete: () => void;
+  onRemove: () => void;
+}
+
 interface MediaCardProps {
   item: MediaItem;
   progressLabel?: string;
   voiceoverLabel?: string;
+  linkTo?: string;
+  watchingActions?: MediaCardWatchingActions;
   className?: string;
 }
 
@@ -19,6 +26,8 @@ export function MediaCard({
   item,
   progressLabel,
   voiceoverLabel,
+  linkTo,
+  watchingActions,
   className = '',
 }: MediaCardProps) {
   const [imgError, setImgError] = useState(false);
@@ -40,9 +49,21 @@ export function MediaCard({
     toggleWatchlist(item);
   };
 
+  const handleCompleteWatching = (e: MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    watchingActions?.onComplete();
+  };
+
+  const handleRemoveWatching = (e: MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    watchingActions?.onRemove();
+  };
+
   return (
     <Link
-      to={`/watch/${item.mediaType}/${item.id}`}
+      to={linkTo ?? `/watch/${item.mediaType}/${item.id}`}
       className={`group relative flex flex-col rounded-xl overflow-hidden cinema-card transition-all duration-200 hover:-translate-y-1 hover:border-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E53935] ${className}`}
     >
       {/* Poster container */}
@@ -101,20 +122,43 @@ export function MediaCard({
           )}
         </div>
 
-        {/* Quick Watchlist toggle (top-right) */}
-        <button
-          type="button"
-          onClick={handleToggleWatchlist}
-          title={isInWatchlist ? 'Убрать из листа ожидания' : 'Добавить в лист ожидания'}
-          aria-label={isInWatchlist ? 'Убрать из листа ожидания' : 'Добавить в лист ожидания'}
-          className={`absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg border backdrop-blur-md transition-colors ${
-            isInWatchlist
-              ? 'border-[#E53935]/60 bg-[#E53935] text-white'
-              : 'border-white/15 bg-black/60 text-zinc-200 hover:bg-black/85 hover:text-white'
-          }`}
-        >
-          {isInWatchlist ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-        </button>
+        {/* Top-right action buttons: Continue Watching quick actions OR Quick Watchlist toggle */}
+        {watchingActions ? (
+          <div className="absolute right-2 top-2 z-10 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleCompleteWatching}
+              title="Закончил просмотр"
+              aria-label={`Закончил просмотр: ${item.title}`}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/70 text-emerald-300 backdrop-blur-md transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/85 hover:text-white"
+            >
+              <Check className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRemoveWatching}
+              title="Убрать из «Смотрю»"
+              aria-label={`Убрать из «Смотрю»: ${item.title}`}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/70 text-zinc-200 backdrop-blur-md transition-colors hover:border-rose-400/60 hover:bg-rose-500/85 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleToggleWatchlist}
+            title={isInWatchlist ? 'Убрать из листа ожидания' : 'Добавить в лист ожидания'}
+            aria-label={isInWatchlist ? 'Убрать из листа ожидания' : 'Добавить в лист ожидания'}
+            className={`absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg border backdrop-blur-md transition-colors ${
+              isInWatchlist
+                ? 'border-[#E53935]/60 bg-[#E53935] text-white'
+                : 'border-white/15 bg-black/60 text-zinc-200 hover:bg-black/85 hover:text-white'
+            }`}
+          >
+            {isInWatchlist ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+          </button>
+        )}
 
         {/* Hover play overlay on desktop */}
         <div className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-black/30 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:flex">

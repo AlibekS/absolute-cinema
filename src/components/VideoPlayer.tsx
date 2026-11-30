@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   CalendarClock,
   Check,
+  CheckCircle2,
   ExternalLink,
   Film,
   Loader2,
@@ -12,10 +13,12 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Subtitles,
   Tv,
   Volume2,
+  X,
 } from 'lucide-react';
 import { buildPlayerUrl, PLAYER_BALANCERS } from '../config/players';
 import {
@@ -25,7 +28,8 @@ import {
 } from '../services/ruPlayers';
 import { getBackdropUrl } from '../services/tmdb';
 import { makeMediaKey, useUserStore } from '../store/useUserStore';
-import type { MediaDetails } from '../types/media';
+import type { MediaDetails, WatchStatus } from '../types/media';
+import { parsePlayerMessage } from '../utils/playerEvents';
 import { formatReleaseDateRu, isUnreleasedMedia } from '../utils/release';
 
 interface VideoPlayerProps {
@@ -45,6 +49,10 @@ const VOICEOVER_PRESETS = [
   'Оригинал + RU сабы',
 ];
 
+const AUTO_WATCH_DELAY_MS = 5000;
+const AUTO_WATCH_PLAYBACK_SECONDS = 3;
+const AUTO_WATCH_TOAST_MS = 9000;
+
 export function VideoPlayer({
   details,
   kpId,
@@ -52,23 +60,48 @@ export function VideoPlayer({
   imdbRating,
   kpRating,
 }: VideoPlayerProps) {
+  const mediaKey = makeMediaKey(details.mediaType, details.id);
+
   const preferredPlayerId = useUserStore((s) => s.preferredPlayerId);
   const setPreferredPlayerId = useUserStore((s) => s.setPreferredPlayerId);
   const preferredRuSource = useUserStore((s) => s.preferredRuSource);
   const setPreferredRuSource = useUserStore((s) => s.setPreferredRuSource);
   const preferredMirrors = useUserStore((s) => s.preferredMirrors);
   const setPreferredMirror = useUserStore((s) => s.setPreferredMirror);
-  const entry = useUserStore((s) => s.entries[makeMediaKey(details.mediaType, details.id)]);
+  const entry = useUserStore((s) => s.entries[mediaKey]);
   const updateProgress = useUserStore((s) => s.updateProgress);
+  const markAutoWatching = useUserStore((s) => s.markAutoWatching);
+  const setMediaStatus = useUserStore((s) => s.setMediaStatus);
 
   const [cinemaMode, setCinemaMode] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [season, setSeason] = useState<number>(entry?.season ?? 1);
   const [episode, setEpisode] = useState<number>(entry?.episode ?? 1);
+  const [iframeSeason, setIframeSeason] = useState<number>(entry?.season ?? 1);
+  const [iframeEpisode, setIframeEpisode] = useState<number>(entry?.episode ?? 1);
   const [voiceover, setVoiceover] = useState<string>(entry?.voiceover ?? '');
   const [selectedTranslationId, setSelectedTranslationId] = useState<string>('');
   const [selectedTrailerIndex, setSelectedTrailerIndex] = useState<number>(0);
   const [savedToast, setSavedToast] = useState(false);
+  const [autoWatchToast, setAutoWatchToast] = useState<{
+    previousStatus: WatchStatus | null;
+    season: number;
+    episode: number;
+  } | null>(null);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const autoWatchTimerRef = useRef<number | null>(null);
+  const autoWatchToastTimerRef = useRef<number | null>(null);
+  const savedToastTimerRef = useRef<number | null>(null);
+  const autoWatchSuppressedRef = useRef(false);
+  const hasRecordedAutoWatchRef = useRef(false);
+  const hasPostMessageApiRef = useRef(false);
+  const suppressIframeReloadFromEntryRef = useRef(false);
+  const prevMediaKeyRef = useRef<string>(mediaKey);
+  const prevSyncMediaKeyRef = useRef<string>(mediaKey);
+  const prevStatusRef = useRef<WatchStatus | null>(entry?.status ?? null);
+  const latestProgressRef = useRef({ season, episode, voiceover });
+  latestProgressRef.current = { season, episode, voiceover };
 
   const isUnreleased = isUnreleasedMedia(details);
   const premiereDateLabel = formatReleaseDateRu(details.releaseDate);
@@ -77,18 +110,117 @@ export function VideoPlayer({
 
   const effectiveKpId = kpId ?? details.kpId ?? null;
 
-  // Sync local progress controls if entry loads later (e.g., after cloud sync)
-  useEffect(() => {
-    if (entry) {
-      setSeason(entry.season || 1);
-      setEpisode(entry.episode || 1);
-      setVoiceover(entry.voiceover || '');
-    } else {
-      setSeason(1);
-      setEpisode(1);
-      setVoiceover('');
+  const mediaPayload = useMemo(
+    () => ({
+      id: details.id,
+      mediaType: details.mediaType,
+      title: details.title,
+      originalTitle: details.originalTitle,
+      posterPath: details.posterPath,
+      releaseYear: details.releaseYear,
+      imdbRating: imdbRating ?? details.imdbRating,
+      kpRating: kpRating ?? details.kpRating,
+      tmdbRating: details.voteAverage,
+    }),
+    [
+      details.id,
+      details.mediaType,
+      details.title,
+      details.originalTitle,
+      details.posterPath,
+      details.releaseYear,
+      details.imdbRating,
+      details.kpRating,
+      details.voteAverage,
+      imdbRating,
+      kpRating,
+    ]
+  );
+
+  const clearAutoWatchTimer = useCallback(() => {
+    if (autoWatchTimerRef.current !== null) {
+      window.clearTimeout(autoWatchTimerRef.current);
+      autoWatchTimerRef.current = null;
     }
-  }, [details.id, details.mediaType, entry?.season, entry?.episode, entry?.voiceover]);
+  }, []);
+
+  const clearAutoWatchToastTimer = useCallback(() => {
+    if (autoWatchToastTimerRef.current !== null) {
+      window.clearTimeout(autoWatchToastTimerRef.current);
+      autoWatchToastTimerRef.current = null;
+    }
+  }, []);
+
+  // Clean up all timers on unmount
+  useEffect(() => {
+    return () => {
+      clearAutoWatchTimer();
+      clearAutoWatchToastTimer();
+      if (savedToastTimerRef.current !== null) {
+        window.clearTimeout(savedToastTimerRef.current);
+      }
+    };
+  }, [clearAutoWatchTimer, clearAutoWatchToastTimer]);
+
+  // Reset session flags on title switch, and suppress re-adding if the user
+  // leaves 'watching' manually (via header dropdown, "Закончил просмотр", or undo).
+  useEffect(() => {
+    const currentStatus = entry?.status ?? null;
+    if (prevMediaKeyRef.current !== mediaKey) {
+      prevMediaKeyRef.current = mediaKey;
+      autoWatchSuppressedRef.current = false;
+      hasRecordedAutoWatchRef.current = false;
+      hasPostMessageApiRef.current = false;
+      suppressIframeReloadFromEntryRef.current = false;
+      prevStatusRef.current = currentStatus;
+      setAutoWatchToast(null);
+      clearAutoWatchTimer();
+      clearAutoWatchToastTimer();
+      return;
+    }
+
+    if (prevStatusRef.current === 'watching' && currentStatus !== 'watching') {
+      autoWatchSuppressedRef.current = true;
+      clearAutoWatchTimer();
+      clearAutoWatchToastTimer();
+      setAutoWatchToast(null);
+    }
+    prevStatusRef.current = currentStatus;
+  }, [mediaKey, entry?.status, clearAutoWatchTimer, clearAutoWatchToastTimer]);
+
+  // Sync local progress controls on title change or when saved entry loads/updates (e.g., cloud sync)
+  useEffect(() => {
+    if (prevSyncMediaKeyRef.current !== mediaKey) {
+      prevSyncMediaKeyRef.current = mediaKey;
+      const nextSeason = entry?.season || 1;
+      const nextEpisode = entry?.episode || 1;
+      const nextVoiceover = entry?.voiceover || '';
+      setSeason(nextSeason);
+      setEpisode(nextEpisode);
+      setVoiceover(nextVoiceover);
+      setIframeSeason(nextSeason);
+      setIframeEpisode(nextEpisode);
+      suppressIframeReloadFromEntryRef.current = false;
+      return;
+    }
+
+    if (!entry) return;
+
+    const nextSeason = entry.season || 1;
+    const nextEpisode = entry.episode || 1;
+    const nextVoiceover = entry.voiceover || '';
+
+    setSeason(nextSeason);
+    setEpisode(nextEpisode);
+    setVoiceover(nextVoiceover);
+
+    if (suppressIframeReloadFromEntryRef.current) {
+      suppressIframeReloadFromEntryRef.current = false;
+    } else {
+      setIframeSeason(nextSeason);
+      setIframeEpisode(nextEpisode);
+    }
+  }, [mediaKey, entry?.season, entry?.episode, entry?.voiceover]);
 
   // Dub and trailer choices belong to the title, not to saved progress: saving an
   // episode must not switch the player back to the default voiceover.
@@ -166,6 +298,13 @@ export function VideoPlayer({
     setSelectedTranslationId('');
   }, [activeRuSource?.id]);
 
+  // Sync iframe target episode whenever user switches balancer/source so the new source opens at the latest episode
+  useEffect(() => {
+    hasPostMessageApiRef.current = false;
+    setIframeSeason(latestProgressRef.current.season);
+    setIframeEpisode(latestProgressRef.current.episode);
+  }, [activeBalancer.id, activeRuSource?.id]);
+
   const activeTranslation = useMemo(() => {
     if (!activeRuSource || !activeRuSource.hasSwitchableTranslations || !selectedTranslationId) {
       return null;
@@ -184,7 +323,13 @@ export function VideoPlayer({
     if (isRuMode) {
       if (!activeRuSource) return '';
       const rawUrl = activeTranslation?.iframeUrl ?? activeRuSource.iframeUrl;
-      return applyEpisodeToRuIframeUrl(rawUrl, activeRuSource.id, details.mediaType, season, episode);
+      return applyEpisodeToRuIframeUrl(
+        rawUrl,
+        activeRuSource.id,
+        details.mediaType,
+        iframeSeason,
+        iframeEpisode
+      );
     }
 
     return buildPlayerUrl(
@@ -194,8 +339,8 @@ export function VideoPlayer({
         tmdbId: details.id,
         imdbId: details.imdbId,
         kpId: effectiveKpId,
-        season,
-        episode,
+        season: iframeSeason,
+        episode: iframeEpisode,
       },
       activeMirror?.id
     );
@@ -209,8 +354,185 @@ export function VideoPlayer({
     details.id,
     details.imdbId,
     effectiveKpId,
-    season,
-    episode,
+    iframeSeason,
+    iframeEpisode,
+  ]);
+
+  const commitAutoWatch = useCallback(() => {
+    clearAutoWatchTimer();
+    if (isUnreleased || autoWatchSuppressedRef.current || hasRecordedAutoWatchRef.current) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+
+    const { season: curSeason, episode: curEpisode, voiceover: curVoiceover } =
+      latestProgressRef.current;
+    const result = markAutoWatching(mediaPayload, {
+      season: curSeason,
+      episode: curEpisode,
+      voiceover: curVoiceover || undefined,
+    });
+    hasRecordedAutoWatchRef.current = true;
+
+    if (result.promoted) {
+      setAutoWatchToast({
+        previousStatus: result.previousStatus,
+        season: curSeason,
+        episode: curEpisode,
+      });
+      clearAutoWatchToastTimer();
+      autoWatchToastTimerRef.current = window.setTimeout(() => {
+        setAutoWatchToast(null);
+      }, AUTO_WATCH_TOAST_MS);
+    }
+  }, [
+    isUnreleased,
+    mediaPayload,
+    markAutoWatching,
+    clearAutoWatchTimer,
+    clearAutoWatchToastTimer,
+  ]);
+
+  const scheduleAutoWatch = useCallback(() => {
+    if (
+      isUnreleased ||
+      autoWatchSuppressedRef.current ||
+      hasRecordedAutoWatchRef.current ||
+      autoWatchTimerRef.current !== null
+    ) {
+      return;
+    }
+    autoWatchTimerRef.current = window.setTimeout(() => {
+      autoWatchTimerRef.current = null;
+      commitAutoWatch();
+    }, AUTO_WATCH_DELAY_MS);
+  }, [isUnreleased, commitAutoWatch]);
+
+  // Hybrid playback & episode detector:
+  // 1. Exact postMessage API events (Kodik, PlayerJS, embed wrappers)
+  // 2. Fallback focus/click detection on the cross-origin iframe (window.blur + activeElement === iframe)
+  useEffect(() => {
+    if (isUnreleased || !embedUrl) return;
+
+    let blurCheckTimerId: number | null = null;
+
+    const checkIframeFocus = () => {
+      if (
+        !hasPostMessageApiRef.current &&
+        document.visibilityState !== 'hidden' &&
+        iframeRef.current &&
+        document.activeElement === iframeRef.current
+      ) {
+        scheduleAutoWatch();
+        return true;
+      }
+      return false;
+    };
+
+    const onWindowBlur = () => {
+      if (hasPostMessageApiRef.current) return;
+      if (!checkIframeFocus()) {
+        if (blurCheckTimerId !== null) {
+          window.clearTimeout(blurCheckTimerId);
+        }
+        blurCheckTimerId = window.setTimeout(() => {
+          blurCheckTimerId = null;
+          checkIframeFocus();
+        }, 0);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        clearAutoWatchTimer();
+      }
+    };
+
+    const onWindowMessage = (event: MessageEvent) => {
+      const frameWindow = iframeRef.current?.contentWindow;
+      if (!frameWindow || event.source !== frameWindow) return;
+
+      const parsed = parsePlayerMessage(event.data);
+      if (!parsed) return;
+
+      hasPostMessageApiRef.current = true;
+
+      if (parsed.type === 'play') {
+        scheduleAutoWatch();
+        return;
+      }
+
+      if (parsed.type === 'pause') {
+        clearAutoWatchTimer();
+        return;
+      }
+
+      if (parsed.type === 'timeupdate') {
+        if (parsed.seconds >= AUTO_WATCH_PLAYBACK_SECONDS) {
+          commitAutoWatch();
+        } else if (parsed.seconds > 0) {
+          scheduleAutoWatch();
+        }
+        return;
+      }
+
+      if (parsed.type === 'episode' && details.mediaType === 'tv') {
+        const current = latestProgressRef.current;
+        const nextSeason = parsed.season ?? current.season;
+        const nextEpisode = parsed.episode ?? current.episode;
+        const nextVoiceover = current.voiceover || parsed.translation || '';
+        const episodeChanged = nextSeason !== current.season || nextEpisode !== current.episode;
+
+        // Ignore passive initial-load episode metadata before playback starts unless episode changed
+        if (!episodeChanged && !hasRecordedAutoWatchRef.current) {
+          return;
+        }
+
+        if (episodeChanged || nextVoiceover !== current.voiceover) {
+          suppressIframeReloadFromEntryRef.current = true;
+          setSeason(nextSeason);
+          setEpisode(nextEpisode);
+          if (nextVoiceover !== current.voiceover) {
+            setVoiceover(nextVoiceover);
+          }
+          latestProgressRef.current = {
+            season: nextSeason,
+            episode: nextEpisode,
+            voiceover: nextVoiceover,
+          };
+          updateProgress(mediaPayload, {
+            season: nextSeason,
+            episode: nextEpisode,
+            voiceover: nextVoiceover,
+            markWatching: !autoWatchSuppressedRef.current,
+          });
+        }
+      }
+    };
+
+    window.addEventListener('message', onWindowMessage);
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      if (blurCheckTimerId !== null) {
+        window.clearTimeout(blurCheckTimerId);
+      }
+      window.removeEventListener('message', onWindowMessage);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [
+    isUnreleased,
+    embedUrl,
+    details.mediaType,
+    mediaPayload,
+    scheduleAutoWatch,
+    commitAutoWatch,
+    clearAutoWatchTimer,
+    updateProgress,
   ]);
 
   const totalSeasons =
@@ -224,27 +546,17 @@ export function VideoPlayer({
   }, [details.seasons, season]);
 
   const persistProgress = (nextSeason: number, nextEpisode: number, nextVoiceover: string) => {
-    updateProgress(
-      {
-        id: details.id,
-        mediaType: details.mediaType,
-        title: details.title,
-        originalTitle: details.originalTitle,
-        posterPath: details.posterPath,
-        releaseYear: details.releaseYear,
-        imdbRating: imdbRating ?? details.imdbRating,
-        kpRating: kpRating ?? details.kpRating,
-        tmdbRating: details.voteAverage,
-      },
-      {
-        season: nextSeason,
-        episode: nextEpisode,
-        voiceover: nextVoiceover,
-        markWatching: true,
-      }
-    );
+    updateProgress(mediaPayload, {
+      season: nextSeason,
+      episode: nextEpisode,
+      voiceover: nextVoiceover,
+      markWatching: true,
+    });
     setSavedToast(true);
-    window.setTimeout(() => setSavedToast(false), 1800);
+    if (savedToastTimerRef.current !== null) {
+      window.clearTimeout(savedToastTimerRef.current);
+    }
+    savedToastTimerRef.current = window.setTimeout(() => setSavedToast(false), 1800);
   };
 
   const handleNextEpisode = () => {
@@ -256,10 +568,40 @@ export function VideoPlayer({
     }
     setSeason(nextSeason);
     setEpisode(nextEp);
+    setIframeSeason(nextSeason);
+    setIframeEpisode(nextEp);
     persistProgress(nextSeason, nextEp, voiceover);
   };
 
+  const handleUndoAutoWatch = () => {
+    if (!autoWatchToast) return;
+    autoWatchSuppressedRef.current = true;
+    clearAutoWatchTimer();
+    clearAutoWatchToastTimer();
+    setMediaStatus(mediaPayload, autoWatchToast.previousStatus);
+    setAutoWatchToast(null);
+  };
+
+  const handleMarkCompleted = () => {
+    autoWatchSuppressedRef.current = true;
+    clearAutoWatchTimer();
+    clearAutoWatchToastTimer();
+    setAutoWatchToast(null);
+    setMediaStatus(mediaPayload, 'completed');
+  };
+
+  const handleRemoveWatching = () => {
+    autoWatchSuppressedRef.current = true;
+    clearAutoWatchTimer();
+    clearAutoWatchToastTimer();
+    setAutoWatchToast(null);
+    setMediaStatus(mediaPayload, null);
+  };
+
   const handleReload = () => {
+    hasPostMessageApiRef.current = false;
+    setIframeSeason(latestProgressRef.current.season);
+    setIframeEpisode(latestProgressRef.current.episode);
     setReloadNonce((n) => n + 1);
     if (isRuMode) {
       void refetchRuPlayers();
@@ -614,6 +956,7 @@ export function VideoPlayer({
             </div>
           ) : embedUrl ? (
             <iframe
+              ref={iframeRef}
               key={`${activeBalancer.id}-${embedUrl}-${reloadNonce}`}
               src={embedUrl}
               title={`Плеер: ${details.title} (${activeBalancer.label})`}
@@ -695,6 +1038,32 @@ export function VideoPlayer({
           )}
         </div>
 
+        {/* Auto-watch undo toast */}
+        {autoWatchToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-100"
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>
+                {details.mediaType === 'tv'
+                  ? `Добавлено в список «Смотрю» · Сезон ${autoWatchToast.season} · Серия ${autoWatchToast.episode}`
+                  : 'Добавлено в список «Смотрю»'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={handleUndoAutoWatch}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-100 transition-colors hover:bg-sky-500/30"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Отменить</span>
+            </button>
+          </div>
+        )}
+
         <p className="mt-2.5 text-xs text-zinc-400">
           {activeBalancer.description}{' '}
           <span className="text-zinc-500">
@@ -706,20 +1075,56 @@ export function VideoPlayer({
         {/* Manual Progress & Voiceover Tracker */}
         <div className="mt-4 rounded-xl border border-white/[0.07] bg-[#0B0D12] p-3.5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Tv className="h-4 w-4 text-[#E53935]" />
               <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
                 {details.mediaType === 'tv'
                   ? 'Фиксация прогресса (сезон, серия и озвучка)'
-                  : 'Заметка по озвучке и добавление в «Продолжить просмотр»'}
+                  : 'Заметка по озвучке и статус просмотра'}
               </h3>
+              {entry?.status === 'watching' && (
+                <span className="inline-flex items-center rounded-md border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                  {details.mediaType === 'tv'
+                    ? `Смотрю · Сезон ${season} · Серия ${episode}`
+                    : 'В списке «Смотрю»'}
+                </span>
+              )}
+              {entry?.status === 'completed' && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  <Check className="h-3 w-3" />
+                  <span>Просмотрено</span>
+                </span>
+              )}
             </div>
-            {savedToast && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">
-                <Check className="h-3.5 w-3.5" />
-                Сохранено
-              </span>
-            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {savedToast && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-xs font-semibold text-emerald-300">
+                  <Check className="h-3.5 w-3.5" />
+                  Сохранено
+                </span>
+              )}
+              {entry?.status !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={handleMarkCompleted}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Закончил просмотр</span>
+                </button>
+              )}
+              {entry?.status === 'watching' && (
+                <button
+                  type="button"
+                  onClick={handleRemoveWatching}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-[#141821] px-2.5 text-xs font-semibold text-zinc-300 transition-colors hover:border-rose-500/40 hover:text-rose-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Убрать из «Смотрю»</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
@@ -739,6 +1144,8 @@ export function VideoPlayer({
                       const nextSeason = Number(e.target.value);
                       setSeason(nextSeason);
                       setEpisode(1);
+                      setIframeSeason(nextSeason);
+                      setIframeEpisode(1);
                       persistProgress(nextSeason, 1, voiceover);
                     }}
                     className="h-11 w-full rounded-xl border border-white/10 bg-[#141821] px-3 text-sm text-zinc-100 focus:border-[#E53935] focus:outline-none"
@@ -765,6 +1172,8 @@ export function VideoPlayer({
                       onChange={(e) => {
                         const nextEp = Number(e.target.value);
                         setEpisode(nextEp);
+                        setIframeSeason(season);
+                        setIframeEpisode(nextEp);
                         persistProgress(season, nextEp, voiceover);
                       }}
                       className="h-11 flex-1 rounded-xl border border-white/10 bg-[#141821] px-3 text-sm text-zinc-100 focus:border-[#E53935] focus:outline-none"

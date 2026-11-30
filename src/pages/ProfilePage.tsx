@@ -12,6 +12,7 @@ import {
   KeyRound,
   LogIn,
   LogOut,
+  Play,
   PlayCircle,
   RefreshCw,
   Search,
@@ -843,7 +844,9 @@ export function ProfilePage() {
                 В этом списке пока пусто
               </p>
               <p className="mt-1 text-sm text-zinc-400">
-                Добавляйте фильмы и сериалы со страницы просмотра или кнопкой «+» на карточках.
+                {activeTab === 'watching'
+                  ? 'Начните смотреть любой фильм или сериал — он автоматически появится здесь с сохранённым сезоном и серией.'
+                  : 'Добавляйте фильмы и сериалы со страницы просмотра или кнопкой «+» на карточках.'}
               </p>
               <Link
                 to="/catalog"
@@ -856,13 +859,25 @@ export function ProfilePage() {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {filteredEntries.map((item) => {
                 const poster = getPosterUrl(item.posterPath, 'w342');
+                const isWatchingItem = item.status === 'watching';
+                const watchHref = isWatchingItem
+                  ? `/watch/${item.mediaType}/${item.id}?resume=1`
+                  : `/watch/${item.mediaType}/${item.id}`;
+                const itemPayload = {
+                  id: item.id,
+                  mediaType: item.mediaType,
+                  title: item.title,
+                  originalTitle: item.originalTitle,
+                  posterPath: item.posterPath,
+                  releaseYear: item.releaseYear,
+                };
                 return (
                   <div
                     key={item.key}
                     className="cinema-card flex gap-3.5 rounded-2xl p-3 transition-colors hover:border-white/15"
                   >
                     <Link
-                      to={`/watch/${item.mediaType}/${item.id}`}
+                      to={watchHref}
                       className="h-28 w-20 shrink-0 overflow-hidden rounded-xl bg-[#0B0D12]"
                     >
                       {poster ? (
@@ -883,7 +898,7 @@ export function ProfilePage() {
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <Link
-                            to={`/watch/${item.mediaType}/${item.id}`}
+                            to={watchHref}
                             className="line-clamp-1 font-display text-sm font-bold text-white hover:text-[#E53935] sm:text-base"
                           >
                             {item.title}
@@ -897,48 +912,75 @@ export function ProfilePage() {
                         </div>
                         <p className="mt-0.5 text-xs text-zinc-400">
                           {item.releaseYear || '—'} ·{' '}
-                          {item.mediaType === 'tv'
-                            ? `Сериал · S${item.season} E${item.episode}`
-                            : 'Фильм'}
-                          {item.voiceover ? ` · ${item.voiceover}` : ''}
+                          {item.mediaType === 'tv' ? 'Сериал' : 'Фильм'}
                         </p>
+                        {(item.mediaType === 'tv' || item.voiceover) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {item.mediaType === 'tv' && (
+                              <span className="inline-flex items-center rounded-md border border-[#E53935]/35 bg-[#E53935]/15 px-2 py-0.5 text-[11px] font-bold text-[#ff8a80]">
+                                Сезон {item.season} · Серия {item.episode}
+                              </span>
+                            )}
+                            {item.voiceover && (
+                              <span className="max-w-[180px] truncate rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] font-medium text-zinc-300">
+                                {item.voiceover}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
-                        <select
-                          aria-label={`Статус для ${item.title}`}
-                          value={item.status ?? ''}
-                          onChange={(e) =>
-                            setMediaStatus(
-                              {
-                                id: item.id,
-                                mediaType: item.mediaType,
-                                title: item.title,
-                                originalTitle: item.originalTitle,
-                                posterPath: item.posterPath,
-                                releaseYear: item.releaseYear,
-                              },
-                              (e.target.value as WatchStatus) || null
-                            )
-                          }
-                          className="h-10 rounded-lg border border-white/10 bg-[#0B0D12] px-2.5 text-xs font-medium text-zinc-200 focus:border-[#E53935] focus:outline-none"
-                        >
-                          <option value="">Без статуса</option>
-                          {WATCH_STATUS_ORDER.map((st) => (
-                            <option key={st} value={st}>
-                              {WATCH_STATUS_META[st].label}
-                            </option>
-                          ))}
-                        </select>
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        {isWatchingItem ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Link
+                              to={watchHref}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E53935] px-3 text-xs font-bold text-white transition-colors hover:bg-[#F44336]"
+                            >
+                              <Play className="h-3.5 w-3.5 fill-current" />
+                              <span>Продолжить</span>
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => setMediaStatus(itemPayload, 'completed')}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Закончил просмотр</span>
+                            </button>
+                          </div>
+                        ) : null}
 
-                        <button
-                          type="button"
-                          onClick={() => removeEntry(item.mediaType, item.id)}
-                          aria-label={`Удалить ${item.title} из списков`}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-[#0B0D12] text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label={`Статус для ${item.title}`}
+                            value={item.status ?? ''}
+                            onChange={(e) =>
+                              setMediaStatus(
+                                itemPayload,
+                                (e.target.value as WatchStatus) || null
+                              )
+                            }
+                            className="h-9 rounded-lg border border-white/10 bg-[#0B0D12] px-2.5 text-xs font-medium text-zinc-200 focus:border-[#E53935] focus:outline-none"
+                          >
+                            <option value="">Без статуса</option>
+                            {WATCH_STATUS_ORDER.map((st) => (
+                              <option key={st} value={st}>
+                                {WATCH_STATUS_META[st].label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => removeEntry(item.mediaType, item.id)}
+                            title="Удалить из списков"
+                            aria-label={`Удалить ${item.title} из списков`}
+                            className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-[#0B0D12] text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

@@ -35,4 +35,13 @@ describe('SearchPage query input', () => {
     renderWithProviders(<SearchPage />, { url: '/search?q=Dune' });
     expect(screen.getByPlaceholderText(/Введите название/)).toHaveProperty('value', 'Dune');
   });
+
+  it('keeps edited text when leaving person mode via typing/backspace', () => {
+    renderWithProviders(<SearchPage />, {
+      url: '/search?person=1190668&name=%D0%A2%D0%B8%D0%BC%D0%BE%D1%82%D0%B8',
+    });
+    const input = screen.getByPlaceholderText(/Введите название/);
+    fireEvent.change(input, { target: { value: 'Тимот' } });
+    expect(input).toHaveProperty('value', 'Тимот');
+  });
 });

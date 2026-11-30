@@ -242,23 +242,39 @@ export function rowToEntry(row: SupabaseMediaRow): UserMediaEntry {
   };
 }
 
+const PULL_PAGE_SIZE = 1000;
+const MAX_PULL_ROWS = 5000;
+const DELETE_BATCH_SIZE = 200;
+const UPSERT_BATCH_SIZE = 500;
+
 export async function pullUserLibrary(userId: string): Promise<Record<string, UserMediaEntry>> {
   const client = getSupabaseClient();
   if (!client) return {};
 
-  const { data, error } = await client
-    .from('user_media_lists')
-    .select('*')
-    .eq('user_id', userId);
-
-  if (error || !data) {
-    throw error ?? new Error('Не удалось загрузить библиотеку из Supabase');
-  }
-
   const map: Record<string, UserMediaEntry> = {};
-  for (const row of data as SupabaseMediaRow[]) {
-    map[row.media_key] = rowToEntry(row);
+
+  for (let from = 0; from < MAX_PULL_ROWS; from += PULL_PAGE_SIZE) {
+    const { data, error } = await client
+      .from('user_media_lists')
+      .select('*')
+      .eq('user_id', userId)
+      .order('media_key', { ascending: true })
+      .range(from, from + PULL_PAGE_SIZE - 1);
+
+    if (error || !data) {
+      throw error ?? new Error('Не удалось загрузить библиотеку из Supabase');
+    }
+
+    const rows = data as SupabaseMediaRow[];
+    for (const row of rows) {
+      map[row.media_key] = rowToEntry(row);
+    }
+
+    if (rows.length < PULL_PAGE_SIZE) {
+      break;
+    }
   }
+
   return map;
 }
 
@@ -297,14 +313,17 @@ export async function deleteMediaEntriesRemote(userId: string, mediaKeys: string
   const client = getSupabaseClient();
   if (!client || mediaKeys.length === 0) return;
 
-  const { error } = await client
-    .from('user_media_lists')
-    .delete()
-    .eq('user_id', userId)
-    .in('media_key', mediaKeys);
+  for (let i = 0; i < mediaKeys.length; i += DELETE_BATCH_SIZE) {
+    const batch = mediaKeys.slice(i, i + DELETE_BATCH_SIZE);
+    const { error } = await client
+      .from('user_media_lists')
+      .delete()
+      .eq('user_id', userId)
+      .in('media_key', batch);
 
-  if (error) {
-    throw error;
+    if (error) {
+      throw error;
+    }
   }
 }
 
@@ -320,11 +339,14 @@ export async function pushAllEntries(
     .filter((row): row is SupabaseMediaRow => row !== null);
   if (rows.length === 0) return;
 
-  const { error } = await client
-    .from('user_media_lists')
-    .upsert(rows, { onConflict: 'user_id,media_key' });
+  for (let i = 0; i < rows.length; i += UPSERT_BATCH_SIZE) {
+    const batch = rows.slice(i, i + UPSERT_BATCH_SIZE);
+    const { error } = await client
+      .from('user_media_lists')
+      .upsert(batch, { onConflict: 'user_id,media_key' });
 
-  if (error) {
-    throw error;
+    if (error) {
+      throw error;
+    }
   }
 }

@@ -64,6 +64,7 @@ interface UserStoreState {
   authModalMode: AuthModalMode;
 
   setUser: (user: AuthUserSummary | null) => void;
+  clearSessionLocal: () => void;
   setPreferredPlayerId: (playerId: string) => void;
   setPreferredRuSource: (sourceId: string) => void;
   setPreferredMirror: (balancerId: string, mirrorId: string) => void;
@@ -155,12 +156,35 @@ export function describeCloudError(err: unknown): string {
 
 /** One in-flight sync per user: concurrent callers share the same promise. */
 let inFlightSync: { userId: string; promise: Promise<void> } | null = null;
+/** Tracks cloud write errors across concurrent calls so errors are never hidden or stuck. */
+let syncErrorSeq = 0;
+let fullSyncFailed = false;
+const failedCloudKeys = new Set<string>();
 
 export const useUserStore = create<UserStoreState>()(
   persist(
     (set, get) => {
-      const reportCloudError = (err: unknown) => {
+      const reportCloudError = (err: unknown, failedKeys?: Iterable<string>) => {
+        if (get().syncError === null) {
+          fullSyncFailed = false;
+          failedCloudKeys.clear();
+        }
+        syncErrorSeq += 1;
+        if (failedKeys) {
+          for (const k of failedKeys) {
+            failedCloudKeys.add(k);
+          }
+        }
         set({ syncError: describeCloudError(err) });
+      };
+
+      const markKeysSyncedSuccess = (keys: Iterable<string>) => {
+        for (const k of keys) {
+          failedCloudKeys.delete(k);
+        }
+        if (failedCloudKeys.size === 0 && !fullSyncFailed && get().syncError !== null) {
+          set({ syncError: null });
+        }
       };
 
       const pushEntryToCloud = (entry: UserMediaEntry) => {
@@ -170,14 +194,31 @@ export const useUserStore = create<UserStoreState>()(
         pushMediaEntry(userId, entry)
           .then(() => {
             const state = get();
-            if (state.user?.id !== userId || state.syncedUserId !== userId) return;
-            set({ syncedVersions: { ...state.syncedVersions, [entry.key]: entry.updatedAt } });
+            if (state.user?.id !== userId) return;
+            if (state.syncedUserId === userId) {
+              const prevTs = state.syncedVersions[entry.key] ?? 0;
+              if (entry.updatedAt >= prevTs) {
+                set({
+                  syncedVersions: { ...state.syncedVersions, [entry.key]: entry.updatedAt },
+                });
+              }
+            }
+            markKeysSyncedSuccess([entry.key]);
           })
-          .catch(reportCloudError);
+          .catch((err) => reportCloudError(err, [entry.key]));
       };
 
       /** Saves an entry locally (cancelling a pending deletion) and mirrors it to the cloud. */
       const commitEntry = (next: UserMediaEntry) => {
+        const current = get();
+        const isNewKey = !(next.key in current.entries);
+        if (isNewKey && Object.keys(current.entries).length >= MAX_LIBRARY_ENTRIES) {
+          reportCloudError(
+            new Error(`Лимит списка (${MAX_LIBRARY_ENTRIES} тайтлов на аккаунт) достигнут.`)
+          );
+          return;
+        }
+
         set((state) => ({
           entries: { ...state.entries, [next.key]: next },
           pendingDeletes:
@@ -199,6 +240,7 @@ export const useUserStore = create<UserStoreState>()(
       };
 
       const runSync = async (userId: string, fallbackProfile?: UserProfile) => {
+        const startErrorSeq = syncErrorSeq;
         set({ isSyncing: true });
         try {
           // 1. Load user profile from public.profiles
@@ -263,23 +305,43 @@ export const useUserStore = create<UserStoreState>()(
 
           if (get().user?.id !== userId) return;
 
-          const syncedVersions: Record<string, number> = {};
-          for (const [key, entry] of Object.entries(merged)) {
-            syncedVersions[key] = entry.updatedAt;
+          const noConcurrentError = syncErrorSeq === startErrorSeq;
+          if (noConcurrentError) {
+            fullSyncFailed = false;
+            failedCloudKeys.clear();
           }
-          set((current) => ({
-            // Keep deletions made while this sync was running
-            pendingDeletes: omitKeys(
-              current.pendingDeletes,
-              Object.keys(pendingSnapshot).filter(
-                (key) => current.pendingDeletes[key] === pendingSnapshot[key]
-              )
-            ),
-            syncedVersions,
-            syncedUserId: userId,
-            syncError: null,
-          }));
+
+          set((current) => {
+            const nextSynced: Record<string, number> = {};
+            for (const [key, entry] of Object.entries(merged)) {
+              if (key in current.entries) {
+                nextSynced[key] = entry.updatedAt;
+              }
+            }
+            // Preserve newer syncedVersions recorded by concurrent writes while runSync was in-flight
+            if (current.syncedUserId === userId) {
+              for (const [key, ts] of Object.entries(current.syncedVersions)) {
+                if (key in current.entries && (nextSynced[key] === undefined || ts > nextSynced[key])) {
+                  nextSynced[key] = ts;
+                }
+              }
+            }
+
+            return {
+              // Keep deletions made while this sync was running
+              pendingDeletes: omitKeys(
+                current.pendingDeletes,
+                Object.keys(pendingSnapshot).filter(
+                  (key) => current.pendingDeletes[key] === pendingSnapshot[key]
+                )
+              ),
+              syncedVersions: nextSynced,
+              syncedUserId: userId,
+              syncError: noConcurrentError ? null : current.syncError,
+            };
+          });
         } catch (err) {
+          fullSyncFailed = true;
           // Stay operational with local data, but let the user know the cloud copy is stale
           reportCloudError(err);
         } finally {
@@ -303,6 +365,18 @@ export const useUserStore = create<UserStoreState>()(
         authModalMode: 'signin',
 
         setUser: (user) => set({ user }),
+        clearSessionLocal: () => {
+          fullSyncFailed = false;
+          failedCloudKeys.clear();
+          set({
+            user: null,
+            entries: {},
+            pendingDeletes: {},
+            syncedVersions: {},
+            syncedUserId: null,
+            syncError: null,
+          });
+        },
         setPreferredPlayerId: (playerId) => set({ preferredPlayerId: playerId }),
         setPreferredRuSource: (sourceId) => set({ preferredRuSource: sourceId }),
         setPreferredMirror: (balancerId, mirrorId) =>
@@ -408,8 +482,9 @@ export const useUserStore = create<UserStoreState>()(
                       : state.pendingDeletes,
                   syncedVersions: omitKeys(state.syncedVersions, [key]),
                 });
+                markKeysSyncedSuccess([key]);
               })
-              .catch(reportCloudError);
+              .catch((err) => reportCloudError(err, [key]));
           }
         },
 
@@ -480,14 +555,7 @@ export const useUserStore = create<UserStoreState>()(
             await client.auth.signOut();
           }
           // Clear both user session and local entries so shared PCs don't retain private lists
-          set({
-            user: null,
-            entries: {},
-            pendingDeletes: {},
-            syncedVersions: {},
-            syncedUserId: null,
-            syncError: null,
-          });
+          get().clearSessionLocal();
         },
 
         exportLibraryJson: () => {
@@ -557,7 +625,24 @@ export const useUserStore = create<UserStoreState>()(
 
             const user = get().user;
             if (user && imported > 0) {
-              pushAllEntries(user.id, importedEntries).catch(reportCloudError);
+              const userId = user.id;
+              const importedKeys = Object.keys(importedEntries);
+              pushAllEntries(userId, importedEntries)
+                .then(() => {
+                  const state = get();
+                  if (state.user?.id !== userId) return;
+                  if (state.syncedUserId === userId) {
+                    const nextSynced = { ...state.syncedVersions };
+                    for (const [key, entry] of Object.entries(importedEntries)) {
+                      if (key in state.entries && entry.updatedAt >= (nextSynced[key] ?? 0)) {
+                        nextSynced[key] = entry.updatedAt;
+                      }
+                    }
+                    set({ syncedVersions: nextSynced });
+                  }
+                  markKeysSyncedSuccess(importedKeys);
+                })
+                .catch((err) => reportCloudError(err, importedKeys));
             }
 
             return { imported };

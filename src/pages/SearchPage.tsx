@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Search, Sparkles, User, X } from 'lucide-react';
@@ -33,12 +33,16 @@ export function SearchPage() {
   const initialQuery = searchParams.get('q') ?? '';
   const [query, setQuery] = useState(initialQuery);
   const debouncedQuery = useDebounce(query, 350);
+  const lastPushedQueryRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (isPersonMode) return;
     const paramQ = searchParams.get('q') ?? '';
-    // The URL stores the trimmed query; comparing against the raw input would strip a
-    // trailing space while the user is still typing a multi-word title.
+    // Ignore URL updates initiated by our own debounced input / person-mode edit
+    if (lastPushedQueryRef.current !== null && paramQ === lastPushedQueryRef.current) {
+      lastPushedQueryRef.current = null;
+      return;
+    }
     if (paramQ !== query.trim()) {
       setQuery(paramQ);
     }
@@ -50,13 +54,15 @@ export function SearchPage() {
     const trimmed = debouncedQuery.trim();
     const currentParam = searchParams.get('q') ?? '';
     if (trimmed !== currentParam) {
+      lastPushedQueryRef.current = trimmed;
       if (trimmed) {
         setSearchParams({ q: trimmed }, { replace: true });
       } else if (currentParam) {
         setSearchParams({}, { replace: true });
       }
     }
-  }, [debouncedQuery, isPersonMode, searchParams, setSearchParams]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedQuery, isPersonMode, setSearchParams]);
 
   const { data: searchData, isFetching: isSearchingText } = useQuery({
     queryKey: ['search-page', debouncedQuery],
@@ -78,6 +84,7 @@ export function SearchPage() {
   };
 
   const exitPersonMode = () => {
+    lastPushedQueryRef.current = '';
     setQuery('');
     setSearchParams({});
   };
@@ -118,7 +125,8 @@ export function SearchPage() {
             value={isPersonMode ? bannerPerson?.name ?? personNameParam : query}
             onChange={(e) => {
               if (isPersonMode) {
-                setSearchParams({});
+                lastPushedQueryRef.current = '';
+                setSearchParams({}, { replace: true });
               }
               setQuery(e.target.value);
             }}

@@ -4,12 +4,25 @@ import type { UserMediaEntry } from '../types/media';
 const calls = {
   upsert: vi.fn(),
   deleteEq: vi.fn(),
+  selectRange: vi.fn(),
 };
 let nextResult: { error: { message: string } | null } = { error: null };
+let selectPages: Array<{ data: Record<string, unknown>[] | null; error: { message: string } | null }> = [];
 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     from: () => ({
+      select: () => ({
+        eq: () => ({
+          order: () => ({
+            range: (from: number, to: number) => {
+              calls.selectRange(from, to);
+              const page = selectPages.shift() ?? { data: [], error: null };
+              return Promise.resolve(page);
+            },
+          }),
+        }),
+      }),
       upsert: (rows: unknown, options: unknown) => {
         calls.upsert(rows, options);
         return Promise.resolve(nextResult);
@@ -37,6 +50,7 @@ vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-key');
 const {
   deleteMediaEntryRemote,
   entryToRow,
+  pullUserLibrary,
   pushAllEntries,
   pushMediaEntry,
   updateUserProfile,
@@ -69,7 +83,9 @@ function makeEntry(patch: Partial<UserMediaEntry> = {}): UserMediaEntry {
 beforeEach(() => {
   calls.upsert.mockReset();
   calls.deleteEq.mockReset();
+  calls.selectRange.mockReset();
   nextResult = { error: null };
+  selectPages = [];
 });
 
 describe('cloud writes propagate server errors', () => {
@@ -142,5 +158,45 @@ describe('rows sent to the database satisfy its CHECK constraints', () => {
     const [row] = calls.upsert.mock.calls[0] as [Record<string, unknown>];
     expect(row.avatar_url).toBeNull();
     expect((row.display_name as string).length).toBe(40);
+  });
+});
+
+describe('pullUserLibrary pagination', () => {
+  it('fetches all pages when library exceeds PostgREST 1000-row default page size', async () => {
+    const makeRow = (i: number) => ({
+      user_id: 'u1',
+      media_key: `movie:${i}`,
+      media_id: i,
+      media_type: 'movie',
+      title: `Movie ${i}`,
+      original_title: `Movie ${i}`,
+      poster_path: null,
+      release_year: '2024',
+      status: 'watchlist',
+      is_favorite: false,
+      personal_rating: null,
+      season: 1,
+      episode: 1,
+      voiceover: '',
+      imdb_rating: null,
+      kp_rating: null,
+      tmdb_rating: null,
+      added_at: 1000,
+      updated_at: 2000,
+    });
+
+    const page1 = Array.from({ length: 1000 }, (_, i) => makeRow(i + 1));
+    const page2 = Array.from({ length: 150 }, (_, i) => makeRow(1001 + i));
+    selectPages = [
+      { data: page1, error: null },
+      { data: page2, error: null },
+    ];
+
+    const library = await pullUserLibrary('u1');
+    expect(Object.keys(library)).toHaveLength(1150);
+    expect(library['movie:1150']?.title).toBe('Movie 1150');
+    expect(calls.selectRange).toHaveBeenCalledTimes(2);
+    expect(calls.selectRange).toHaveBeenNthCalledWith(1, 0, 999);
+    expect(calls.selectRange).toHaveBeenNthCalledWith(2, 1000, 1999);
   });
 });

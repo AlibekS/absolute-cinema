@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -71,14 +71,22 @@ export function AuthModal() {
     setTurnstileResetKey((n) => n + 1);
   }, [mode, isOpen]);
 
+  const handleClose = useCallback(() => {
+    const state = useUserStore.getState();
+    if (mode === 'reset_password' && state.user && state.syncedUserId !== state.user.id) {
+      void syncWithCloud(state.user.id);
+    }
+    close();
+  }, [mode, close, syncWithCloud]);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, close]);
+  }, [isOpen, handleClose]);
 
   if (!isOpen) return null;
 
@@ -270,7 +278,7 @@ export function AuthModal() {
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-      onClick={close}
+      onClick={handleClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
@@ -299,7 +307,7 @@ export function AuthModal() {
           </div>
           <button
             type="button"
-            onClick={close}
+            onClick={handleClose}
             aria-label="Закрыть окно входа"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
           >

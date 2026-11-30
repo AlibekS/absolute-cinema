@@ -341,3 +341,80 @@ describe('signOutCloud', () => {
     });
   });
 });
+
+describe('audit regression guards', () => {
+  it('blocks adding a 1501st new entry client-side so future batch syncs keep working', () => {
+    const entries: Record<string, UserMediaEntry> = {};
+    for (let i = 1; i <= 1500; i += 1) entries[`movie:${i}`] = makeEntry(i);
+    useUserStore.setState({ user: USER, entries });
+
+    useUserStore.getState().setMediaStatus(payload(9999), 'watchlist');
+
+    expect(useUserStore.getState().entries['movie:9999']).toBeUndefined();
+    expect(useUserStore.getState().syncError).toMatch(/1500/);
+    expect(api.pushMediaEntry).not.toHaveBeenCalled();
+
+    // Updating an existing entry at the 1500 cap is still allowed
+    useUserStore.getState().setMediaStatus(payload(1), 'completed');
+    expect(useUserStore.getState().entries['movie:1']?.status).toBe('completed');
+    expect(api.pushMediaEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves concurrent writes and write errors that happen while runSync is awaiting pushAllEntries', async () => {
+    const existing = makeEntry(1, { updatedAt: 1000 });
+    useUserStore.setState({ user: USER, entries: { 'movie:1': existing }, syncedUserId: USER.id });
+
+    let releasePush: () => void = () => {};
+    api.pushAllEntries.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { releasePush = resolve; })
+    );
+
+    const syncPromise = useUserStore.getState().syncWithCloud(USER.id);
+    await flush();
+
+    // Concurrent write fails while runSync is awaiting pushAllEntries
+    api.pushMediaEntry.mockRejectedValueOnce(new Error('concurrent write failed'));
+    useUserStore.getState().setMediaStatus(payload(50), 'watching');
+    await flush();
+
+    // Finish runSync — must NOT overwrite syncError with null
+    releasePush();
+    await syncPromise;
+
+    expect(useUserStore.getState().entries['movie:50']).toBeDefined();
+    expect(useUserStore.getState().syncError).toMatch(/concurrent write failed/);
+  });
+
+  it('updates syncedVersions after importLibraryJson pushes to cloud so remote deletes are respected', async () => {
+    useUserStore.setState({ user: USER, syncedUserId: USER.id });
+
+    const json = JSON.stringify({
+      entries: {
+        a: { id: 77, mediaType: 'movie', title: 'Imported', status: 'watchlist', updatedAt: 5000 },
+      },
+    });
+    useUserStore.getState().importLibraryJson(json);
+    await flush();
+
+    expect(useUserStore.getState().syncedVersions['movie:77']).toBe(5000);
+
+    // Deleted on another device (missing in cloud) -> should not resurrect
+    api.pullUserLibrary.mockResolvedValueOnce({});
+    await useUserStore.getState().syncWithCloud(USER.id);
+    expect(useUserStore.getState().entries['movie:77']).toBeUndefined();
+  });
+
+  it('clears syncError automatically once the failed entry succeeds on retry', async () => {
+    useUserStore.setState({ user: USER });
+    api.pushMediaEntry.mockRejectedValueOnce(new Error('offline'));
+
+    useUserStore.getState().setMediaStatus(payload(1), 'watching');
+    await flush();
+    expect(useUserStore.getState().syncError).toMatch(/offline/);
+
+    // Same key succeeds -> syncError clears
+    useUserStore.getState().setMediaStatus(payload(1), 'completed');
+    await flush();
+    expect(useUserStore.getState().syncError).toBeNull();
+  });
+});

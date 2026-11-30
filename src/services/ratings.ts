@@ -74,6 +74,8 @@ interface OmdbResult {
   ok: boolean;
 }
 
+const OMDB_NOT_FOUND_RE = /not found|incorrect imdb id/i;
+
 async function fetchFromOmdb(imdbId: string, apiKey: string): Promise<OmdbResult> {
   try {
     const res = await fetch(
@@ -82,11 +84,17 @@ async function fetchFromOmdb(imdbId: string, apiKey: string): Promise<OmdbResult
     if (!res.ok) return { rating: null, votes: null, ok: false };
     const data = (await res.json()) as {
       Response?: string;
+      Error?: string;
       imdbRating?: string;
       imdbVotes?: string;
     };
-    if (data.Response !== 'True' || !data.imdbRating || data.imdbRating === 'N/A') {
-      // A definitive "no rating" answer (unknown title / N/A) is safe to cache
+    if (data.Response !== 'True') {
+      // OMDb returns HTTP 200 with Response: "False" for both "Movie not found!"
+      // AND "Request limit reached!" / "Invalid API key!". Only cache definitive misses.
+      const isDefinitiveMiss = OMDB_NOT_FOUND_RE.test(data.Error ?? '');
+      return { rating: null, votes: null, ok: isDefinitiveMiss };
+    }
+    if (!data.imdbRating || data.imdbRating === 'N/A') {
       return { rating: null, votes: null, ok: true };
     }
     const parsed = parseFloat(data.imdbRating);
@@ -192,26 +200,37 @@ async function fetchFromKinopoisk(
 }
 
 export async function fetchExternalRatings(params: FetchRatingsParams): Promise<ExternalRatings> {
+  const { omdbApiKey, kpApiKey } = getEffectiveApiKeys();
   const cacheKey = `${params.mediaType}:${params.tmdbId}`;
   const cached = getCachedRating(cacheKey);
-  if (cached) {
+  const canUpgradeWithOmdb = Boolean(
+    cached &&
+      omdbApiKey &&
+      params.imdbId &&
+      cached.imdbRating === null &&
+      !cached.omdbChecked
+  );
+
+  if (cached && !canUpgradeWithOmdb) {
     return {
       ...cached,
       tmdbRating: params.tmdbRating ?? cached.tmdbRating,
     };
   }
 
-  const { omdbApiKey, kpApiKey } = getEffectiveApiKeys();
-
-  let imdbRating: number | null = params.fallbackImdbRating ?? null;
-  let imdbVotes: string | null = null;
-  let kpRating: number | null = params.fallbackKpRating ?? null;
-  let kpId: number | null = params.fallbackKpId ?? null;
+  let imdbRating: number | null = cached?.imdbRating ?? params.fallbackImdbRating ?? null;
+  let imdbVotes: string | null = cached?.imdbVotes ?? null;
+  let kpRating: number | null = cached?.kpRating ?? params.fallbackKpRating ?? null;
+  let kpId: number | null = cached?.kpId ?? params.fallbackKpId ?? null;
 
   const tasks: Promise<void>[] = [];
   let allRequestsSucceeded = true;
+  const shouldQueryOmdb = Boolean(omdbApiKey && params.imdbId);
+  const shouldQueryKp = Boolean(
+    !canUpgradeWithOmdb && kpApiKey && (params.imdbId || params.originalTitle || params.title)
+  );
 
-  if (omdbApiKey && params.imdbId) {
+  if (shouldQueryOmdb && params.imdbId) {
     tasks.push(
       fetchFromOmdb(params.imdbId, omdbApiKey).then((res) => {
         if (!res.ok) allRequestsSucceeded = false;
@@ -221,7 +240,7 @@ export async function fetchExternalRatings(params: FetchRatingsParams): Promise<
     );
   }
 
-  if (kpApiKey && (params.imdbId || params.originalTitle || params.title)) {
+  if (shouldQueryKp) {
     tasks.push(
       fetchFromKinopoisk(
         {
@@ -251,6 +270,7 @@ export async function fetchExternalRatings(params: FetchRatingsParams): Promise<
     kpRating,
     kpId,
     tmdbRating: params.tmdbRating ?? null,
+    omdbChecked: shouldQueryOmdb || Boolean(cached?.omdbChecked),
     fetchedAt: Date.now(),
   };
 

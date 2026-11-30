@@ -103,6 +103,62 @@ describe('SupabaseAuthBridge', () => {
     expect(syncWithCloud).not.toHaveBeenCalled();
   });
 
+  it('wipes local entries and sync metadata on SIGNED_OUT (cross-tab privacy)', () => {
+    render(<SupabaseAuthBridge />);
+    emit('INITIAL_SESSION', makeSession('u1'));
+    act(() => {
+      useUserStore.setState({
+        entries: {
+          'movie:1': {
+            key: 'movie:1',
+            id: 1,
+            mediaType: 'movie',
+            title: 'Private',
+            originalTitle: 'Private',
+            posterPath: null,
+            releaseYear: '2024',
+            status: 'watching',
+            isFavorite: false,
+            personalRating: null,
+            season: 1,
+            episode: 1,
+            voiceover: '',
+            addedAt: 1,
+            updatedAt: 1,
+          },
+        },
+        syncedVersions: { 'movie:1': 1 },
+        syncedUserId: 'u1',
+      });
+    });
+
+    emit('SIGNED_OUT', null);
+
+    expect(useUserStore.getState()).toMatchObject({
+      user: null,
+      entries: {},
+      pendingDeletes: {},
+      syncedVersions: {},
+      syncedUserId: null,
+    });
+  });
+
+  it('retries sync on a subsequent auth event if the initial sync ended with an error', async () => {
+    syncWithCloud.mockImplementationOnce(async () => {
+      useUserStore.setState({ syncError: 'Не удалось синхронизировать с облаком: offline' });
+    });
+
+    render(<SupabaseAuthBridge />);
+    const session = makeSession('u1');
+    emit('INITIAL_SESSION', session);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    emit('SIGNED_IN', session);
+    expect(syncWithCloud).toHaveBeenCalledTimes(2);
+  });
+
   it('unsubscribes on unmount', () => {
     const { unmount } = render(<SupabaseAuthBridge />);
     unmount();

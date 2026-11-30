@@ -290,24 +290,24 @@ export function CatalogPage() {
                   type="number"
                   min={1920}
                   max={2030}
-                  placeholder="От (напр. 2015)"
+                  placeholder="От (2015)"
                   value={yearFrom ?? ''}
                   onChange={(e) =>
                     setYearFrom(e.target.value ? Number(e.target.value) : null)
                   }
-                  className="h-10 w-36 rounded-lg border border-white/10 bg-[#0B0D12] px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
+                  className="h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0B0D12] px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#E53935] focus:outline-none sm:w-36 sm:flex-initial"
                 />
                 <span className="text-zinc-500">—</span>
                 <input
                   type="number"
                   min={1920}
                   max={2030}
-                  placeholder="До (напр. 2025)"
+                  placeholder="До (2025)"
                   value={yearTo ?? ''}
                   onChange={(e) =>
                     setYearTo(e.target.value ? Number(e.target.value) : null)
                   }
-                  className="h-10 w-36 rounded-lg border border-white/10 bg-[#0B0D12] px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
+                  className="h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0B0D12] px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#E53935] focus:outline-none sm:w-36 sm:flex-initial"
                 />
               </div>
             </div>

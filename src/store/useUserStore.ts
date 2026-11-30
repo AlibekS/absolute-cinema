@@ -3,17 +3,21 @@ import { persist } from 'zustand/middleware';
 import { PLAYER_BALANCERS } from '../config/players';
 import {
   deleteMediaEntryRemote,
+  fetchUserProfile,
   getSupabaseClient,
   pullUserLibrary,
   pushAllEntries,
   pushMediaEntry,
+  updateUserProfile,
 } from '../services/supabase';
-import type { MediaItem, MediaType, UserMediaEntry, WatchStatus } from '../types/media';
+import type { MediaItem, MediaType, UserMediaEntry, UserProfile, WatchStatus } from '../types/media';
 
-export interface AuthUserSummary {
+export interface AuthUserSummary extends UserProfile {
   id: string;
   email: string;
 }
+
+export type AuthModalMode = 'signin' | 'signup' | 'magic' | 'forgot' | 'reset_password';
 
 export function makeMediaKey(mediaType: MediaType, id: number): string {
   return `${mediaType}:${id}`;
@@ -39,6 +43,8 @@ interface UserStoreState {
   user: AuthUserSummary | null;
   isSyncing: boolean;
   isRandomizerOpen: boolean;
+  isAuthModalOpen: boolean;
+  authModalMode: AuthModalMode;
 
   setUser: (user: AuthUserSummary | null) => void;
   setPreferredPlayerId: (playerId: string) => void;
@@ -46,6 +52,9 @@ interface UserStoreState {
   setPreferredMirror: (balancerId: string, mirrorId: string) => void;
   openRandomizer: () => void;
   closeRandomizer: () => void;
+  openAuthModal: (mode?: AuthModalMode) => void;
+  closeAuthModal: () => void;
+  setAuthModalMode: (mode: AuthModalMode) => void;
 
   getEntry: (mediaType: MediaType, id: number) => UserMediaEntry | undefined;
   setMediaStatus: (media: UpsertMediaPayload, status: WatchStatus | null) => void;
@@ -58,7 +67,8 @@ interface UserStoreState {
   ) => void;
   removeEntry: (mediaType: MediaType, id: number) => void;
 
-  syncWithCloud: (userId: string) => Promise<void>;
+  updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
+  syncWithCloud: (userId: string, fallbackProfile?: UserProfile) => Promise<void>;
   signOutCloud: () => Promise<void>;
 
   exportLibraryJson: () => string;
@@ -116,6 +126,8 @@ export const useUserStore = create<UserStoreState>()(
       user: null,
       isSyncing: false,
       isRandomizerOpen: false,
+      isAuthModalOpen: false,
+      authModalMode: 'signin',
 
       setUser: (user) => set({ user }),
       setPreferredPlayerId: (playerId) => set({ preferredPlayerId: playerId }),
@@ -129,6 +141,9 @@ export const useUserStore = create<UserStoreState>()(
         })),
       openRandomizer: () => set({ isRandomizerOpen: true }),
       closeRandomizer: () => set({ isRandomizerOpen: false }),
+      openAuthModal: (mode = 'signin') => set({ isAuthModalOpen: true, authModalMode: mode }),
+      closeAuthModal: () => set({ isAuthModalOpen: false }),
+      setAuthModalMode: (mode) => set({ authModalMode: mode }),
 
       getEntry: (mediaType, id) => get().entries[makeMediaKey(mediaType, id)],
 
@@ -138,7 +153,6 @@ export const useUserStore = create<UserStoreState>()(
         const next = buildBaseEntry(existing, media);
         next.status = status;
 
-        // If cleared of all metadata, remove the entry
         if (!next.status && !next.isFavorite && !next.personalRating && !next.voiceover) {
           get().removeEntry(media.mediaType, media.id);
           return;
@@ -255,14 +269,49 @@ export const useUserStore = create<UserStoreState>()(
         }
       },
 
-      syncWithCloud: async (userId) => {
+      updateProfile: async (patch) => {
+        const currentUser = get().user;
+        if (!currentUser) return;
+
+        const nextProfile: UserProfile = {
+          displayName: patch.displayName !== undefined ? patch.displayName : currentUser.displayName,
+          avatarId: patch.avatarId !== undefined ? patch.avatarId : currentUser.avatarId,
+          avatarUrl: patch.avatarUrl !== undefined ? patch.avatarUrl : currentUser.avatarUrl,
+        };
+
+        set({
+          user: {
+            ...currentUser,
+            ...nextProfile,
+          },
+        });
+
+        await updateUserProfile(currentUser.id, nextProfile);
+      },
+
+      syncWithCloud: async (userId, fallbackProfile) => {
         set({ isSyncing: true });
         try {
+          // 1. Load user profile from public.profiles
+          const currentUser = get().user;
+          const fallback: UserProfile = fallbackProfile ?? {
+            displayName: currentUser?.displayName || 'Киноман',
+            avatarId: currentUser?.avatarId || 'clapper',
+            avatarUrl: currentUser?.avatarUrl ?? null,
+          };
+
+          const loadedProfile = await fetchUserProfile(userId, fallback);
+          set((state) =>
+            state.user && state.user.id === userId
+              ? { user: { ...state.user, ...loadedProfile } }
+              : state
+          );
+
+          // 2. Merge guest local entries with cloud library (last-write-wins)
           const remoteEntries = await pullUserLibrary(userId);
           const localEntries = get().entries;
           const merged: Record<string, UserMediaEntry> = { ...remoteEntries };
 
-          // Last-write-wins merge between local and cloud entries
           for (const [key, local] of Object.entries(localEntries)) {
             const remote = merged[key];
             if (!remote || local.updatedAt > remote.updatedAt) {
@@ -284,7 +333,8 @@ export const useUserStore = create<UserStoreState>()(
         if (client) {
           await client.auth.signOut();
         }
-        set({ user: null });
+        // Clear both user session and local entries so shared PCs don't retain private lists
+        set({ user: null, entries: {} });
       },
 
       exportLibraryJson: () => {

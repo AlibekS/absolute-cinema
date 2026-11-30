@@ -34,14 +34,29 @@ export function saveStoredApiKeys(keys: CustomApiKeys): void {
   }
 }
 
+function normalizeSupabaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export function getEffectiveApiKeys() {
   const custom = getStoredApiKeys();
   return {
     tmdbApiKey: custom.tmdbApiKey || (import.meta.env.VITE_TMDB_API_KEY ?? '').trim(),
     omdbApiKey: custom.omdbApiKey || (import.meta.env.VITE_OMDB_API_KEY ?? '').trim(),
     kpApiKey: custom.kpApiKey || (import.meta.env.VITE_KP_API_KEY ?? '').trim(),
-    supabaseUrl: (import.meta.env.VITE_SUPABASE_URL ?? '').trim(),
+    supabaseUrl: normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL ?? ''),
     supabaseAnonKey: (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim(),
+    turnstileSiteKey: (import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '').trim(),
   };
 }
 
@@ -52,4 +67,8 @@ export function hasTmdbApiKey(): boolean {
 export function hasSupabaseConfig(): boolean {
   const { supabaseUrl, supabaseAnonKey } = getEffectiveApiKeys();
   return Boolean(supabaseUrl && supabaseAnonKey);
+}
+
+export function hasTurnstileConfig(): boolean {
+  return Boolean(getEffectiveApiKeys().turnstileSiteKey);
 }

@@ -48,6 +48,16 @@ function renderAvatarIcon(icon: AvatarIconKey, className: string) {
   }
 }
 
+function isSafeHttpsUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function UserAvatar({
   avatarId,
   avatarUrl,
@@ -59,7 +69,8 @@ export function UserAvatar({
   const preset = getAvatarPreset(avatarId === 'google' ? 'clapper' : avatarId);
   const { box, icon } = SIZE_CLASSES[size];
 
-  const showGooglePhoto = avatarId === 'google' && Boolean(avatarUrl) && !imgFailed;
+  const showGooglePhoto =
+    avatarId === 'google' && isSafeHttpsUrl(avatarUrl) && !imgFailed;
 
   if (showGooglePhoto && avatarUrl) {
     return (

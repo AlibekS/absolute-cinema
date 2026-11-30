@@ -61,6 +61,14 @@
    - **Authorized redirect URIs:** вставьте **Callback URL** из шага 1.
 4. Скопируйте выданные **Client ID** и **Client Secret** в Supabase (**Authentication → Providers → Google**) и включите тумблер **Enable Sign in with Google** → **Save**.
 
+### 5. Защита от ботов — Cloudflare Turnstile (бесплатно)
+1. Зайдите на [dash.cloudflare.com](https://dash.cloudflare.com/) (бесплатный аккаунт) → **Turnstile** → **Add widget**.
+2. Укажите **Widget name:** `Absolute Cinema`, в **Hostnames** добавьте ваш домен `alibeks.github.io`, режим — **Managed** → **Create**.
+3. Скопируйте выданные **Site Key** и **Secret Key**:
+   - **Secret Key** вставьте в **Supabase → Authentication → Attack Protection → Enable Captcha protection → Cloudflare Turnstile → Secret key** → **Save**.
+   - **Site Key** добавьте в **GitHub Secrets** под именем `VITE_TURNSTILE_SITE_KEY` и перезапустите workflow деплоя.
+> Пока `VITE_TURNSTILE_SITE_KEY` не задан, формы входа продолжают работать в обычном режиме.
+
 ---
 
 ## Локальный запуск
@@ -92,6 +100,7 @@ npm run build
    - `VITE_KP_API_KEY`
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
+   - `VITE_TURNSTILE_SITE_KEY` *(опционально, для антибот-защиты Cloudflare Turnstile)*
 3. При каждом `push` в ветку `main` сайт автоматически соберётся и опубликуется по адресу `https://<username>.github.io/<repo-name>/`.
 
 ---

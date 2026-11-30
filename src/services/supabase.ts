@@ -67,6 +67,12 @@ export function translateAuthError(message: string): string {
   if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
     return 'Вход через Google ещё не включён в настройках Supabase (Authentication → Providers → Google).';
   }
+  if (lower.includes('captcha') || lower.includes('turnstile')) {
+    return 'Проверка защиты от ботов не пройдена. Пожалуйста, обновите виджет и попробуйте снова.';
+  }
+  if (lower.includes('signups not allowed')) {
+    return 'Регистрация новых пользователей временно закрыта владельцем сайта.';
+  }
   if (lower.includes('invalid email')) {
     return 'Проверьте корректность Email-адреса.';
   }

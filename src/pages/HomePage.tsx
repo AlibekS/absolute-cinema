@@ -105,7 +105,7 @@ export function HomePage() {
           Не удалось загрузить каталог
         </h1>
         <p className="mt-2 text-sm text-zinc-400">
-          Проверьте подключение к сети или API-ключ TMDb в настройках профиля.
+          Проверьте подключение к сети и попробуйте обновить страницу.
         </p>
         <div className="mt-6 flex justify-center gap-3">
           <button
@@ -116,10 +116,10 @@ export function HomePage() {
             Повторить
           </button>
           <Link
-            to="/profile?tab=settings"
+            to="/catalog"
             className="inline-flex h-11 items-center rounded-xl border border-white/10 bg-[#141821] px-5 text-sm font-semibold text-zinc-200 hover:bg-[#1B2130]"
           >
-            Настройки API
+            Открыть каталог
           </Link>
         </div>
       </div>

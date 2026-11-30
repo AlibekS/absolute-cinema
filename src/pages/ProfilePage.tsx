@@ -9,28 +9,27 @@ import {
   Edit3,
   Film,
   Heart,
-  Key,
   KeyRound,
   LogIn,
   LogOut,
+  PlayCircle,
   RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Star,
+  Subtitles,
   Trash2,
   Tv,
   Upload,
   User as UserIcon,
+  Volume2,
 } from 'lucide-react';
 import { UserAvatar } from '../components/UserAvatar';
-import {
-  getStoredApiKeys,
-  hasSupabaseConfig,
-  saveStoredApiKeys,
-} from '../config/api';
+import { hasSupabaseConfig } from '../config/api';
 import { AVATAR_PRESETS } from '../config/avatars';
 import { WATCH_STATUS_META, WATCH_STATUS_ORDER } from '../config/genres';
+import { PLAYER_BALANCERS } from '../config/players';
 import { clearRatingsCache } from '../services/ratings';
 import {
   getAuthRedirectUrl,
@@ -39,7 +38,7 @@ import {
 } from '../services/supabase';
 import { getPosterUrl } from '../services/tmdb';
 import { useUserStore } from '../store/useUserStore';
-import type { CustomApiKeys, WatchStatus } from '../types/media';
+import type { WatchStatus } from '../types/media';
 
 type ProfileTab = WatchStatus | 'favorites' | 'settings';
 
@@ -50,6 +49,8 @@ export function ProfilePage() {
   const entries = useUserStore((s) => s.entries);
   const user = useUserStore((s) => s.user);
   const isSyncing = useUserStore((s) => s.isSyncing);
+  const preferredPlayerId = useUserStore((s) => s.preferredPlayerId);
+  const setPreferredPlayerId = useUserStore((s) => s.setPreferredPlayerId);
   const syncWithCloud = useUserStore((s) => s.syncWithCloud);
   const signOutCloud = useUserStore((s) => s.signOutCloud);
   const updateProfile = useUserStore((s) => s.updateProfile);
@@ -73,8 +74,8 @@ export function ProfilePage() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
 
-  // Settings form state
-  const [apiKeys, setApiKeys] = useState<CustomApiKeys>(() => getStoredApiKeys());
+  // Settings feedback state
+  const [cacheToast, setCacheToast] = useState<string | null>(null);
   const [settingsToast, setSettingsToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -214,14 +215,6 @@ export function ProfilePage() {
     }
   };
 
-  const handleSaveApiKeys = (e: FormEvent) => {
-    e.preventDefault();
-    saveStoredApiKeys(apiKeys);
-    void queryClient.invalidateQueries();
-    setSettingsToast('API-ключи сохранены. Каталог обновлён.');
-    window.setTimeout(() => setSettingsToast(null), 2800);
-  };
-
   const handleExportJson = () => {
     const json = exportLibraryJson();
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -252,8 +245,8 @@ export function ProfilePage() {
   const handleClearRatingsCache = () => {
     clearRatingsCache();
     void queryClient.invalidateQueries({ queryKey: ['external-ratings'] });
-    setSettingsToast('Кэш рейтингов IMDb/КП очищен.');
-    window.setTimeout(() => setSettingsToast(null), 2500);
+    setCacheToast('Кэш рейтингов IMDb и Кинопоиска очищен.');
+    window.setTimeout(() => setCacheToast(null), 2500);
   };
 
   const supabaseConfigured = hasSupabaseConfig();
@@ -380,7 +373,7 @@ export function ProfilePage() {
             }`}
           >
             <Settings className="h-4 w-4" />
-            <span>Настройки и API</span>
+            <span>Настройки</span>
           </button>
         </div>
       </div>
@@ -584,80 +577,99 @@ export function ProfilePage() {
       {/* Tab Content: Lists OR Settings */}
       {activeTab === 'settings' ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* Custom API Keys */}
-          <form onSubmit={handleSaveApiKeys} className="cinema-surface space-y-4 rounded-2xl p-5">
-            <div className="flex items-center gap-2.5">
-              <Key className="h-5 w-5 text-[#E53935]" />
-              <div>
-                <h2 className="font-display text-lg font-bold text-white">
-                  Пользовательские API-ключи
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Сохраняются локально в браузере (перекрывают ключи по умолчанию)
-                </p>
+          {/* Player & Cache Settings */}
+          <div className="cinema-surface flex flex-col justify-between gap-5 rounded-2xl p-5">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <PlayCircle className="h-5 w-5 text-[#E53935]" />
+                <div>
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Плеер и кэш
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    Выберите источник, который будет открываться по умолчанию
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {PLAYER_BALANCERS.map((balancer) => {
+                  const isActive = preferredPlayerId === balancer.id;
+                  return (
+                    <button
+                      key={balancer.id}
+                      type="button"
+                      onClick={() => setPreferredPlayerId(balancer.id)}
+                      className={`flex min-h-[56px] w-full items-start justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
+                        isActive
+                          ? 'border-[#E53935]/70 bg-[#E53935]/12 text-white'
+                          : 'border-white/10 bg-[#0B0D12] text-zinc-300 hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {balancer.id.includes('orig') ? (
+                          <Subtitles
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              isActive ? 'text-[#E53935]' : 'text-zinc-400'
+                            }`}
+                          />
+                        ) : (
+                          <Volume2
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              isActive ? 'text-[#E53935]' : 'text-zinc-400'
+                            }`}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold">{balancer.label}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                isActive
+                                  ? 'bg-[#E53935] text-white'
+                                  : 'bg-white/5 text-zinc-400'
+                              }`}
+                            >
+                              {balancer.badge}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-zinc-400 line-clamp-2">
+                            {balancer.description}
+                          </p>
+                        </div>
+                      </div>
+                      {isActive && (
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#E53935]" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div>
-              <label htmlFor="key-tmdb" className="mb-1 block text-xs font-semibold text-zinc-300">
-                TMDb API Key (v3)
-              </label>
-              <input
-                id="key-tmdb"
-                type="password"
-                value={apiKeys.tmdbApiKey}
-                onChange={(e) => setApiKeys({ ...apiKeys, tmdbApiKey: e.target.value })}
-                placeholder="Вставьте ключ TMDb v3..."
-                className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
-              />
-            </div>
+            <div className="border-t border-white/[0.07] pt-4">
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Оценки IMDb и Кинопоиска кэшируются в браузере на 7 дней для быстрой загрузки.
+                Если рейтинг фильма обновился — очистите кэш.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleClearRatingsCache}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#0B0D12] px-4 text-xs font-semibold text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+                >
+                  <RefreshCw className="h-4 w-4 text-sky-400" />
+                  <span>Очистить кэш рейтингов</span>
+                </button>
+              </div>
 
-            <div>
-              <label htmlFor="key-omdb" className="mb-1 block text-xs font-semibold text-zinc-300">
-                OMDb API Key (рейтинги IMDb)
-              </label>
-              <input
-                id="key-omdb"
-                type="password"
-                value={apiKeys.omdbApiKey}
-                onChange={(e) => setApiKeys({ ...apiKeys, omdbApiKey: e.target.value })}
-                placeholder="Вставьте ключ OMDb..."
-                className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
-              />
+              {cacheToast && (
+                <div className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-200">
+                  {cacheToast}
+                </div>
+              )}
             </div>
-
-            <div>
-              <label htmlFor="key-kp" className="mb-1 block text-xs font-semibold text-zinc-300">
-                Kinopoisk Unofficial API Key (рейтинги КП и kp_id)
-              </label>
-              <input
-                id="key-kp"
-                type="password"
-                value={apiKeys.kpApiKey}
-                onChange={(e) => setApiKeys({ ...apiKeys, kpApiKey: e.target.value })}
-                placeholder="Вставьте X-API-KEY Кинопоиска..."
-                className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="submit"
-                className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#E53935] px-5 text-sm font-bold text-white hover:bg-[#F44336]"
-              >
-                <Check className="h-4 w-4" />
-                <span>Сохранить ключи</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleClearRatingsCache}
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#0B0D12] px-4 text-xs font-semibold text-zinc-300 hover:border-white/20 hover:text-white"
-              >
-                <RefreshCw className="h-4 w-4" />
-                <span>Очистить кэш рейтингов</span>
-              </button>
-            </div>
-          </form>
+          </div>
 
           {/* Backup JSON + Cloud Account Status */}
           <div className="space-y-6">

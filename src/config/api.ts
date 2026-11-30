@@ -1,37 +1,12 @@
-import type { CustomApiKeys } from '../types/media';
+const LEGACY_API_KEYS_STORAGE = 'absolute_cinema_api_keys_v1';
 
-const API_KEYS_STORAGE = 'absolute_cinema_api_keys_v1';
-
-export function getStoredApiKeys(): CustomApiKeys {
-  try {
-    const raw = localStorage.getItem(API_KEYS_STORAGE);
-    if (!raw) {
-      return { tmdbApiKey: '', omdbApiKey: '', kpApiKey: '' };
-    }
-    const parsed = JSON.parse(raw) as Partial<CustomApiKeys>;
-    return {
-      tmdbApiKey: typeof parsed.tmdbApiKey === 'string' ? parsed.tmdbApiKey.trim() : '',
-      omdbApiKey: typeof parsed.omdbApiKey === 'string' ? parsed.omdbApiKey.trim() : '',
-      kpApiKey: typeof parsed.kpApiKey === 'string' ? parsed.kpApiKey.trim() : '',
-    };
-  } catch {
-    return { tmdbApiKey: '', omdbApiKey: '', kpApiKey: '' };
+// Clean up any legacy browser-stored API keys so global build/GitHub Secrets keys always take effect
+try {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.removeItem(LEGACY_API_KEYS_STORAGE);
   }
-}
-
-export function saveStoredApiKeys(keys: CustomApiKeys): void {
-  try {
-    localStorage.setItem(
-      API_KEYS_STORAGE,
-      JSON.stringify({
-        tmdbApiKey: keys.tmdbApiKey.trim(),
-        omdbApiKey: keys.omdbApiKey.trim(),
-        kpApiKey: keys.kpApiKey.trim(),
-      })
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
+} catch {
+  // Ignore storage access errors
 }
 
 function normalizeSupabaseUrl(raw: string): string {
@@ -49,11 +24,10 @@ function normalizeSupabaseUrl(raw: string): string {
 }
 
 export function getEffectiveApiKeys() {
-  const custom = getStoredApiKeys();
   return {
-    tmdbApiKey: custom.tmdbApiKey || (import.meta.env.VITE_TMDB_API_KEY ?? '').trim(),
-    omdbApiKey: custom.omdbApiKey || (import.meta.env.VITE_OMDB_API_KEY ?? '').trim(),
-    kpApiKey: custom.kpApiKey || (import.meta.env.VITE_KP_API_KEY ?? '').trim(),
+    tmdbApiKey: (import.meta.env.VITE_TMDB_API_KEY ?? '').trim(),
+    omdbApiKey: (import.meta.env.VITE_OMDB_API_KEY ?? '').trim(),
+    kpApiKey: (import.meta.env.VITE_KP_API_KEY ?? '').trim(),
     supabaseUrl: normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL ?? ''),
     supabaseAnonKey: (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim(),
     turnstileSiteKey: (import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '').trim(),

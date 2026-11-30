@@ -137,12 +137,6 @@ export interface UserMediaEntry {
   updatedAt: number;
 }
 
-export interface CustomApiKeys {
-  tmdbApiKey: string;
-  omdbApiKey: string;
-  kpApiKey: string;
-}
-
 export interface CatalogFilters {
   category: CatalogCategory;
   genreIds: number[];

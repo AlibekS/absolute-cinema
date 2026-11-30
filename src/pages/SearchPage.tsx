@@ -37,7 +37,9 @@ export function SearchPage() {
   useEffect(() => {
     if (isPersonMode) return;
     const paramQ = searchParams.get('q') ?? '';
-    if (paramQ !== query) {
+    // The URL stores the trimmed query; comparing against the raw input would strip a
+    // trailing space while the user is still typing a multi-word title.
+    if (paramQ !== query.trim()) {
       setQuery(paramQ);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

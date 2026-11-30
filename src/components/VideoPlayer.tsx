@@ -88,9 +88,14 @@ export function VideoPlayer({
       setEpisode(1);
       setVoiceover('');
     }
+  }, [details.id, details.mediaType, entry?.season, entry?.episode, entry?.voiceover]);
+
+  // Dub and trailer choices belong to the title, not to saved progress: saving an
+  // episode must not switch the player back to the default voiceover.
+  useEffect(() => {
     setSelectedTranslationId('');
     setSelectedTrailerIndex(0);
-  }, [details.id, details.mediaType, entry?.season, entry?.episode, entry?.voiceover]);
+  }, [details.id, details.mediaType]);
 
   useEffect(() => {
     if (!cinemaMode) return;
@@ -795,6 +800,7 @@ export function VideoPlayer({
                 type="text"
                 list="voiceover-presets"
                 value={voiceover}
+                maxLength={120}
                 onChange={(e) => setVoiceover(e.target.value)}
                 placeholder="Например: HDRezka Studio или Оригинал + RU"
                 className="h-11 w-full rounded-xl border border-white/10 bg-[#141821] px-3 text-sm text-zinc-100 placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"

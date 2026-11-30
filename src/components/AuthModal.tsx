@@ -133,12 +133,16 @@ export function AuthModal() {
         });
         if (signInError) throw signInError;
         if (data.user) {
+          // SupabaseAuthBridge has usually handled SIGNED_IN already; syncWithCloud
+          // shares the in-flight sync instead of starting a second one.
           const fallback = extractFallbackProfile(data.user);
-          setUser({
-            id: data.user.id,
-            email: data.user.email || cleanEmail,
-            ...fallback,
-          });
+          if (useUserStore.getState().user?.id !== data.user.id) {
+            setUser({
+              id: data.user.id,
+              email: data.user.email || cleanEmail,
+              ...fallback,
+            });
+          }
           await syncWithCloud(data.user.id, fallback);
         }
         close();
@@ -173,11 +177,13 @@ export function AuthModal() {
             avatarId: 'clapper',
             avatarUrl: null,
           };
-          setUser({
-            id: data.user.id,
-            email: data.user.email || cleanEmail,
-            ...fallback,
-          });
+          if (useUserStore.getState().user?.id !== data.user.id) {
+            setUser({
+              id: data.user.id,
+              email: data.user.email || cleanEmail,
+              ...fallback,
+            });
+          }
           await syncWithCloud(data.user.id, fallback);
           close();
           return;

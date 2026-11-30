@@ -227,7 +227,7 @@ export function WatchPage() {
                       {details.countries.slice(0, 2).join(', ')}
                     </span>
                   )}
-                  {details.runtime && (
+                  {details.runtime != null && details.runtime > 0 && (
                     <span className="inline-flex items-center gap-1.5">
                       <Clock className="h-4 w-4 text-zinc-500" />
                       {details.mediaType === 'tv'
@@ -235,7 +235,7 @@ export function WatchPage() {
                         : formatRuntime(details.runtime)}
                     </span>
                   )}
-                  {details.mediaType === 'tv' && details.numberOfSeasons && (
+                  {details.mediaType === 'tv' && (details.numberOfSeasons ?? 0) > 0 && (
                     <span className="inline-flex items-center gap-1.5">
                       <Layers className="h-4 w-4 text-zinc-500" />
                       {details.numberOfSeasons} сез.
@@ -250,7 +250,7 @@ export function WatchPage() {
                     {details.genres.map((genre) => (
                       <Link
                         key={genre.id}
-                        to={`/catalog?category=${details.mediaType}`}
+                        to={`/catalog?category=${details.mediaType}&genres=${genre.id}`}
                         className="rounded-lg border border-white/10 bg-[#141821]/90 px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-white/25 hover:text-white"
                       >
                         {genre.name}

@@ -42,6 +42,12 @@ import type { WatchStatus } from '../types/media';
 
 type ProfileTab = WatchStatus | 'favorites' | 'settings';
 
+const PROFILE_TABS: readonly ProfileTab[] = [...WATCH_STATUS_ORDER, 'favorites', 'settings'];
+
+export function parseProfileTab(raw: string | null): ProfileTab | null {
+  return raw && (PROFILE_TABS as readonly string[]).includes(raw) ? (raw as ProfileTab) : null;
+}
+
 export function ProfilePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -49,6 +55,7 @@ export function ProfilePage() {
   const entries = useUserStore((s) => s.entries);
   const user = useUserStore((s) => s.user);
   const isSyncing = useUserStore((s) => s.isSyncing);
+  const syncError = useUserStore((s) => s.syncError);
   const preferredPlayerId = useUserStore((s) => s.preferredPlayerId);
   const setPreferredPlayerId = useUserStore((s) => s.setPreferredPlayerId);
   const syncWithCloud = useUserStore((s) => s.syncWithCloud);
@@ -60,7 +67,7 @@ export function ProfilePage() {
   const exportLibraryJson = useUserStore((s) => s.exportLibraryJson);
   const importLibraryJson = useUserStore((s) => s.importLibraryJson);
 
-  const initialTab = (searchParams.get('tab') as ProfileTab) || 'watching';
+  const initialTab = parseProfileTab(searchParams.get('tab')) ?? 'watching';
   const [activeTab, setActiveTab] = useState<ProfileTab>(initialTab);
   const [listSearch, setListSearch] = useState('');
   const [listSort, setListSort] = useState<'updated' | 'added' | 'rating' | 'title'>('updated');
@@ -80,7 +87,7 @@ export function ProfilePage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const paramTab = searchParams.get('tab') as ProfileTab | null;
+    const paramTab = parseProfileTab(searchParams.get('tab'));
     if (paramTab && paramTab !== activeTab) {
       setActiveTab(paramTab);
     }
@@ -323,9 +330,16 @@ export function ProfilePage() {
             </h1>
             <p className="truncate text-xs text-zinc-400 sm:text-sm">
               {user
-                ? `${user.email} · облачная синхронизация активна`
+                ? `${user.email} · ${
+                    syncError ? 'есть несинхронизированные изменения' : 'облачная синхронизация активна'
+                  }`
                 : 'Локальный режим · данные сохраняются в браузере'}
             </p>
+            {user && syncError && (
+              <p role="alert" className="mt-1 text-xs text-amber-300">
+                {syncError} Нажмите «Синхронизировать», чтобы повторить.
+              </p>
+            )}
           </div>
         </div>
 

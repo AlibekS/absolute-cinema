@@ -9,7 +9,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { hasSupabaseConfig } from '../config/api';
+import { getEffectiveApiKeys, hasSupabaseConfig } from '../config/api';
 import {
   extractFallbackProfile,
   getAuthRedirectUrl,
@@ -17,6 +17,7 @@ import {
   translateAuthError,
 } from '../services/supabase';
 import { useUserStore } from '../store/useUserStore';
+import { TurnstileWidget } from './TurnstileWidget';
 
 function GoogleLogo() {
   return (
@@ -53,14 +54,21 @@ export function AuthModal() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const turnstileSiteKey = getEffectiveApiKeys().turnstileSiteKey;
+  const requiresCaptcha = Boolean(turnstileSiteKey) && mode !== 'reset_password';
+
   useEffect(() => {
     setError(null);
     setSuccess(null);
+    setCaptchaToken(null);
+    setTurnstileResetKey((n) => n + 1);
   }, [mode, isOpen]);
 
   useEffect(() => {
@@ -103,9 +111,16 @@ export function AuthModal() {
     const client = getSupabaseClient();
     if (!client) return;
 
+    if (requiresCaptcha && !captchaToken) {
+      setError('Пожалуйста, дождитесь завершения проверки защиты от ботов.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setSuccess(null);
+
+    const tokenForRequest = captchaToken ?? undefined;
 
     try {
       const cleanEmail = email.trim();
@@ -114,6 +129,7 @@ export function AuthModal() {
         const { data, error: signInError } = await client.auth.signInWithPassword({
           email: cleanEmail,
           password,
+          options: tokenForRequest ? { captchaToken: tokenForRequest } : undefined,
         });
         if (signInError) throw signInError;
         if (data.user) {
@@ -137,7 +153,7 @@ export function AuthModal() {
           throw new Error('Пароли не совпадают.');
         }
 
-        const nickname = displayName.trim() || cleanEmail.split('@')[0];
+        const nickname = (displayName.trim() || cleanEmail.split('@')[0]).slice(0, 40);
         const { data, error: signUpError } = await client.auth.signUp({
           email: cleanEmail,
           password,
@@ -146,6 +162,7 @@ export function AuthModal() {
             data: {
               display_name: nickname,
             },
+            ...(tokenForRequest ? { captchaToken: tokenForRequest } : {}),
           },
         });
         if (signUpError) throw signUpError;
@@ -177,6 +194,7 @@ export function AuthModal() {
           email: cleanEmail,
           options: {
             emailRedirectTo: getAuthRedirectUrl(),
+            ...(tokenForRequest ? { captchaToken: tokenForRequest } : {}),
           },
         });
         if (otpError) throw otpError;
@@ -189,6 +207,7 @@ export function AuthModal() {
       if (mode === 'forgot') {
         const { error: resetError } = await client.auth.resetPasswordForEmail(cleanEmail, {
           redirectTo: getAuthRedirectUrl(),
+          ...(tokenForRequest ? { captchaToken: tokenForRequest } : {}),
         });
         if (resetError) throw resetError;
         setSuccess(
@@ -219,6 +238,10 @@ export function AuthModal() {
       setError(translateAuthError(err instanceof Error ? err.message : 'Произошла ошибка.'));
     } finally {
       setLoading(false);
+      if (requiresCaptcha) {
+        setCaptchaToken(null);
+        setTurnstileResetKey((n) => n + 1);
+      }
     }
   };
 
@@ -459,6 +482,14 @@ export function AuthModal() {
                 </div>
               )}
 
+              {requiresCaptcha && (
+                <TurnstileWidget
+                  siteKey={turnstileSiteKey}
+                  resetKey={turnstileResetKey}
+                  onToken={setCaptchaToken}
+                />
+              )}
+
               {error && (
                 <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs leading-relaxed text-rose-200">
                   {error}
@@ -474,7 +505,7 @@ export function AuthModal() {
 
               <button
                 type="submit"
-                disabled={loading || googleLoading}
+                disabled={loading || googleLoading || (requiresCaptcha && !captchaToken)}
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#E53935] text-sm font-bold text-white shadow-lg shadow-[#E53935]/20 transition-colors hover:bg-[#F44336] disabled:opacity-60"
               >
                 {loading ? (

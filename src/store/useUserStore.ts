@@ -349,42 +349,120 @@ export const useUserStore = create<UserStoreState>()(
 
       importLibraryJson: (rawJson) => {
         try {
+          if (rawJson.length > 2 * 1024 * 1024) {
+            return { imported: 0, error: 'Файл слишком большой (максимум 2 МБ).' };
+          }
+
           const parsed = JSON.parse(rawJson) as {
             entries?: Record<string, UserMediaEntry>;
             preferredPlayerId?: string;
           };
 
-          if (!parsed || typeof parsed !== 'object' || !parsed.entries) {
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            !parsed.entries ||
+            typeof parsed.entries !== 'object' ||
+            Array.isArray(parsed.entries)
+          ) {
             return { imported: 0, error: 'Неверный формат файла: отсутствует поле entries.' };
           }
+
+          const ALLOWED_STATUSES = new Set<WatchStatus>([
+            'watching',
+            'watchlist',
+            'completed',
+            'on_hold',
+            'dropped',
+          ]);
+          const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+          const MAX_ENTRIES = 1500;
 
           const current = get().entries;
           const nextEntries: Record<string, UserMediaEntry> = { ...current };
           let imported = 0;
 
-          for (const [key, entry] of Object.entries(parsed.entries)) {
+          for (const [rawKey, entry] of Object.entries(parsed.entries)) {
+            if (Object.keys(nextEntries).length >= MAX_ENTRIES) break;
+            if (FORBIDDEN_KEYS.has(rawKey) || !entry || typeof entry !== 'object') continue;
             if (
-              entry &&
-              typeof entry.id === 'number' &&
-              (entry.mediaType === 'movie' || entry.mediaType === 'tv') &&
-              typeof entry.title === 'string'
+              typeof entry.id !== 'number' ||
+              !Number.isInteger(entry.id) ||
+              entry.id <= 0 ||
+              (entry.mediaType !== 'movie' && entry.mediaType !== 'tv') ||
+              typeof entry.title !== 'string' ||
+              !entry.title.trim()
             ) {
-              nextEntries[key] = {
-                ...entry,
-                key,
-                season: entry.season || 1,
-                episode: entry.episode || 1,
-                voiceover: entry.voiceover || '',
-                addedAt: entry.addedAt || Date.now(),
-                updatedAt: entry.updatedAt || Date.now(),
-              };
-              imported += 1;
+              continue;
             }
+
+            const canonicalKey = makeMediaKey(entry.mediaType, entry.id);
+            const cleanStatus =
+              entry.status && ALLOWED_STATUSES.has(entry.status) ? entry.status : null;
+            const cleanRating =
+              typeof entry.personalRating === 'number' &&
+              Number.isInteger(entry.personalRating) &&
+              entry.personalRating >= 1 &&
+              entry.personalRating <= 10
+                ? entry.personalRating
+                : null;
+            const cleanPoster =
+              typeof entry.posterPath === 'string' &&
+              entry.posterPath.length <= 250 &&
+              (entry.posterPath.startsWith('/') || entry.posterPath.startsWith('https://'))
+                ? entry.posterPath
+                : null;
+
+            nextEntries[canonicalKey] = {
+              key: canonicalKey,
+              id: entry.id,
+              mediaType: entry.mediaType,
+              title: entry.title.trim().slice(0, 300),
+              originalTitle:
+                typeof entry.originalTitle === 'string'
+                  ? entry.originalTitle.trim().slice(0, 300)
+                  : entry.title.trim().slice(0, 300),
+              posterPath: cleanPoster,
+              releaseYear:
+                typeof entry.releaseYear === 'string'
+                  ? entry.releaseYear.trim().slice(0, 10)
+                  : '',
+              status: cleanStatus,
+              isFavorite: Boolean(entry.isFavorite),
+              personalRating: cleanRating,
+              season: Math.min(200, Math.max(1, Number(entry.season) || 1)),
+              episode: Math.min(5000, Math.max(1, Number(entry.episode) || 1)),
+              voiceover:
+                typeof entry.voiceover === 'string'
+                  ? entry.voiceover.trim().slice(0, 120)
+                  : '',
+              imdbRating:
+                typeof entry.imdbRating === 'number' && Number.isFinite(entry.imdbRating)
+                  ? entry.imdbRating
+                  : null,
+              kpRating:
+                typeof entry.kpRating === 'number' && Number.isFinite(entry.kpRating)
+                  ? entry.kpRating
+                  : null,
+              tmdbRating:
+                typeof entry.tmdbRating === 'number' && Number.isFinite(entry.tmdbRating)
+                  ? entry.tmdbRating
+                  : null,
+              addedAt: typeof entry.addedAt === 'number' ? entry.addedAt : Date.now(),
+              updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : Date.now(),
+            };
+            imported += 1;
           }
+
+          const validPlayerId =
+            typeof parsed.preferredPlayerId === 'string' &&
+            PLAYER_BALANCERS.some((b) => b.id === parsed.preferredPlayerId)
+              ? parsed.preferredPlayerId
+              : get().preferredPlayerId;
 
           set({
             entries: nextEntries,
-            preferredPlayerId: parsed.preferredPlayerId || get().preferredPlayerId,
+            preferredPlayerId: validPlayerId,
           });
 
           const user = get().user;

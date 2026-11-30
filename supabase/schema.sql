@@ -98,8 +98,8 @@ create policy "Users can delete own media list"
   using (auth.uid() = user_id);
 
 -- Лимит: максимум 1500 тайтлов на одного пользователя (защита 500 МБ квоты от спама).
--- BEFORE INSERT срабатывает и для INSERT ... ON CONFLICT DO UPDATE (upsert), поэтому
--- обновление уже сохранённого тайтла не должно считаться добавлением нового.
+-- AFTER INSERT срабатывает только для реально вставленных новых строк (не для ветки
+-- ON CONFLICT DO UPDATE) и видит все строки, добавленные в рамках пакетного INSERT.
 create or replace function public.enforce_user_media_limit()
 returns trigger
 language plpgsql
@@ -109,29 +109,21 @@ as $$
 declare
   current_count integer;
 begin
-  if exists (
-    select 1
-    from public.user_media_lists
-    where user_id = new.user_id and media_key = new.media_key
-  ) then
-    return new;
-  end if;
-
   select count(*) into current_count
   from public.user_media_lists
   where user_id = new.user_id;
 
-  if current_count >= 1500 then
+  if current_count > 1500 then
     raise exception 'Лимит списка (1500 тайтлов на аккаунт) достигнут.';
   end if;
 
-  return new;
+  return null;
 end;
 $$;
 
 drop trigger if exists trg_enforce_user_media_limit on public.user_media_lists;
 create trigger trg_enforce_user_media_limit
-  before insert on public.user_media_lists
+  after insert on public.user_media_lists
   for each row execute procedure public.enforce_user_media_limit();
 
 -- 2. Таблица профилей пользователей (никнейм и аватарка)

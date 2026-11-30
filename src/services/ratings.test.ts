@@ -116,4 +116,37 @@ describe('fetchExternalRatings caching', () => {
     await fetchExternalRatings(params);
     expect(getCachedRating('movie:603')).not.toBeNull();
   });
+
+  it('does not cache OMDb HTTP 200 "Request limit reached!" responses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.includes('omdbapi')
+          ? jsonResponse({ Response: 'False', Error: 'Request limit reached!' }, 200)
+          : jsonResponse(kpOk)
+      )
+    );
+
+    await fetchExternalRatings(params);
+    expect(getCachedRating('movie:603')).toBeNull();
+  });
+
+  it('upgrades cached Hero ratings (without imdbId) via OMDb once imdbId is known on WatchPage', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('omdbapi')) return jsonResponse(omdbOk);
+      return jsonResponse({ items: [{ kinopoiskId: 301, ratingKinopoisk: 8.5, ratingImdb: null }] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. HomePage Hero fetches without imdbId -> KP returns kpRating only, imdbRating is null
+    const heroResult = await fetchExternalRatings({ ...params, imdbId: undefined });
+    expect(heroResult).toMatchObject({ kpRating: 8.5, imdbRating: null });
+    expect(getCachedRating('movie:603')?.omdbChecked).toBe(false);
+
+    // 2. WatchPage fetches with imdbId -> upgrades via OMDb without re-querying KP
+    const watchResult = await fetchExternalRatings(params);
+    expect(watchResult).toMatchObject({ kpRating: 8.5, imdbRating: 8.7 });
+    expect(getCachedRating('movie:603')?.omdbChecked).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // 1 KP call + 1 OMDb call
+  });
 });

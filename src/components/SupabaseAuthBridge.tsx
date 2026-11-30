@@ -61,7 +61,7 @@ export function SupabaseAuthBridge() {
 
       if (event === 'SIGNED_OUT') {
         syncedUserId = null;
-        store.setUser(null);
+        store.clearSessionLocal();
         return;
       }
 
@@ -73,7 +73,13 @@ export function SupabaseAuthBridge() {
         syncedUserId = authUser.id;
         void useUserStore
           .getState()
-          .syncWithCloud(authUser.id, extractFallbackProfile(authUser));
+          .syncWithCloud(authUser.id, extractFallbackProfile(authUser))
+          .then(() => {
+            // If initial sync failed (e.g. offline launch), allow automatic retry on next auth event
+            if (useUserStore.getState().syncError && syncedUserId === authUser.id) {
+              syncedUserId = null;
+            }
+          });
       }
 
       if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {

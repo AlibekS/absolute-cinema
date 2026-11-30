@@ -1,4 +1,5 @@
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { Link } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/tmdb', async (importOriginal) => {
@@ -39,6 +40,46 @@ describe('CatalogPage genre filter from the URL', () => {
     // The TV-only genre is not in the preset list but must stay visible and removable
     expect(screen.getAllByRole('button', { name: 'Фантастика и Фэнтези' }).length).toBeGreaterThan(0);
     expect(currentLocation.search).toContain('genres=10765');
+  });
+
+  it('prunes TV-only genres when switching to Movies category', async () => {
+    renderWithProviders(<CatalogPage />, { url: '/catalog?category=tv&genres=10765,18' });
+
+    await waitFor(() => expect(fetchCatalogPage).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Фильмы' }));
+
+    await waitFor(() => {
+      const lastCall = vi.mocked(fetchCatalogPage).mock.calls.at(-1)?.[0];
+      expect(lastCall).toMatchObject({
+        category: 'movie',
+        genreIds: [18],
+      });
+    });
+    expect(currentLocation.search).toContain('category=movie');
+    expect(currentLocation.search).toContain('genres=18');
+    expect(currentLocation.search).not.toContain('10765');
+  });
+
+  it('resets filters when navigating externally back to /catalog', async () => {
+    renderWithProviders(
+      <>
+        <Link to="/catalog">Каталог</Link>
+        <CatalogPage />
+      </>,
+      { url: '/catalog?category=tv&genres=10765' }
+    );
+
+    await waitFor(() => expect(fetchCatalogPage).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('link', { name: 'Каталог' }));
+
+    await waitFor(() => {
+      const lastCall = vi.mocked(fetchCatalogPage).mock.calls.at(-1)?.[0];
+      expect(lastCall).toMatchObject({
+        category: 'all',
+        genreIds: [],
+      });
+    });
+    expect(currentLocation.search).toBe('');
   });
 
   it('ignores malformed genre ids', () => {

@@ -113,6 +113,8 @@ export interface ExternalRatings {
   kpRating: number | null;
   kpId: number | null;
   tmdbRating: number | null;
+  /** True when OMDb was actually queried (imdbId was known) */
+  omdbChecked?: boolean;
   fetchedAt: number;
 }
 

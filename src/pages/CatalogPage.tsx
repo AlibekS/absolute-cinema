@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { DemoModeBanner } from '../components/DemoModeBanner';
 import { MediaCard } from '../components/MediaCard';
-import { FILTER_GENRES, getGenreName } from '../config/genres';
+import { FILTER_GENRES, getGenreName, MOVIE_GENRES, TV_GENRES } from '../config/genres';
 import { fetchCatalogPage } from '../services/tmdb';
 import type { CatalogCategory, CatalogFilters } from '../types/media';
 
@@ -32,41 +32,85 @@ export function parseGenreIdsParam(raw: string | null): number[] {
   return Array.from(new Set(ids)).slice(0, 20);
 }
 
+function parseCategoryParam(raw: string | null): CatalogCategory {
+  return raw && ['all', 'movie', 'tv', 'anime'].includes(raw) ? (raw as CatalogCategory) : 'all';
+}
+
+function parseSortParam(raw: string | null): CatalogFilters['sortBy'] {
+  return raw &&
+    ['popularity.desc', 'vote_average.desc', 'primary_release_date.desc'].includes(raw)
+    ? (raw as CatalogFilters['sortBy'])
+    : 'popularity.desc';
+}
+
+function parseMinRatingParam(raw: string | null): number {
+  const num = Number(raw || 0);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
 export function CatalogPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const initialCategory = (searchParams.get('category') as CatalogCategory) || 'all';
-  const initialSort =
-    (searchParams.get('sort') as CatalogFilters['sortBy']) || 'popularity.desc';
-  const initialMinRating = Number(searchParams.get('minRating') || 0);
-
-  const [category, setCategory] = useState<CatalogCategory>(
-    ['all', 'movie', 'tv', 'anime'].includes(initialCategory) ? initialCategory : 'all'
+  const [category, setCategory] = useState<CatalogCategory>(() =>
+    parseCategoryParam(searchParams.get('category'))
   );
   const [genreIds, setGenreIds] = useState<number[]>(() =>
     parseGenreIdsParam(searchParams.get('genres'))
   );
   const [yearFrom, setYearFrom] = useState<number | null>(null);
   const [yearTo, setYearTo] = useState<number | null>(null);
-  const [minRating, setMinRating] = useState<number>(
-    Number.isFinite(initialMinRating) ? initialMinRating : 0
+  const [minRating, setMinRating] = useState<number>(() =>
+    parseMinRatingParam(searchParams.get('minRating'))
   );
-  const [sortBy, setSortBy] = useState<CatalogFilters['sortBy']>(
-    ['popularity.desc', 'vote_average.desc', 'primary_release_date.desc'].includes(initialSort)
-      ? initialSort
-      : 'popularity.desc'
+  const [sortBy, setSortBy] = useState<CatalogFilters['sortBy']>(() =>
+    parseSortParam(searchParams.get('sort'))
   );
 
-  // Sync key URL params when category/sort change
+  const prevSearchRef = useRef<string>(searchParams.toString());
+  const skipNextPushRef = useRef<boolean>(false);
+
+  // Sync incoming external URL changes (e.g., clicking "Каталог" in header while already on /catalog)
   useEffect(() => {
+    const serialized = searchParams.toString();
+    if (serialized === prevSearchRef.current) return;
+    prevSearchRef.current = serialized;
+
+    skipNextPushRef.current = true;
+    setCategory(parseCategoryParam(searchParams.get('category')));
+    setGenreIds(parseGenreIdsParam(searchParams.get('genres')));
+    setMinRating(parseMinRatingParam(searchParams.get('minRating')));
+    setSortBy(parseSortParam(searchParams.get('sort')));
+    setYearFrom(null);
+    setYearTo(null);
+  }, [searchParams]);
+
+  // Sync key URL params when user changes filters
+  useEffect(() => {
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      return;
+    }
     const next = new URLSearchParams();
     if (category !== 'all') next.set('category', category);
     if (genreIds.length > 0) next.set('genres', genreIds.join(','));
     if (sortBy !== 'popularity.desc') next.set('sort', sortBy);
     if (minRating > 0) next.set('minRating', String(minRating));
-    setSearchParams(next, { replace: true });
+    const serialized = next.toString();
+    if (serialized !== prevSearchRef.current) {
+      prevSearchRef.current = serialized;
+      setSearchParams(next, { replace: true });
+    }
   }, [category, genreIds, sortBy, minRating, setSearchParams]);
+
+  const handleCategoryChange = (nextCategory: CatalogCategory) => {
+    setCategory(nextCategory);
+    if (nextCategory === 'movie') {
+      setGenreIds((prev) => prev.filter((id) => id in MOVIE_GENRES));
+    } else if (nextCategory === 'tv' || nextCategory === 'anime') {
+      setGenreIds((prev) => prev.filter((id) => id in TV_GENRES));
+    }
+  };
 
   const filters: CatalogFilters = useMemo(
     () => ({
@@ -222,7 +266,7 @@ export function CatalogPage() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setCategory(tab.id)}
+              onClick={() => handleCategoryChange(tab.id)}
               className={`h-11 shrink-0 rounded-xl border px-4 text-sm font-semibold transition-colors ${
                 category === tab.id
                   ? 'border-[#E53935] bg-[#E53935] text-white'

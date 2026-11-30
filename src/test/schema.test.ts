@@ -93,6 +93,16 @@ describe('supabase/schema.sql — per-user media limit', () => {
     await expect(db.query(UPSERT_SQL, [USER_ID, 'movie:99999', 99999])).rejects.toThrow(/1500/);
   });
 
+  it('rejects a single batch insert exceeding 1500 rows on an empty library', async () => {
+    await expect(fillLibrary(db, 1501)).rejects.toThrow(/1500/);
+
+    const { rows } = await db.query<{ count: string }>(
+      `select count(*) as count from public.user_media_lists where user_id = $1`,
+      [USER_ID]
+    );
+    expect(Number(rows[0].count)).toBe(0);
+  });
+
   it('accepts new titles below the limit', async () => {
     await fillLibrary(db, 10);
     await expect(db.query(UPSERT_SQL, [USER_ID, 'movie:500', 500])).resolves.toBeDefined();

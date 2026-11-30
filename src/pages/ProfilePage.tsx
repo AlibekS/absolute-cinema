@@ -87,9 +87,10 @@ export function ProfilePage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const paramTab = parseProfileTab(searchParams.get('tab'));
-    if (paramTab && paramTab !== activeTab) {
-      setActiveTab(paramTab);
+    const rawTab = searchParams.get('tab');
+    const targetTab = rawTab === null ? 'watching' : parseProfileTab(rawTab);
+    if (targetTab && targetTab !== activeTab) {
+      setActiveTab(targetTab);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);

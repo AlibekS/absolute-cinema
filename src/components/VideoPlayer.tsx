@@ -1,22 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
+  AlertCircle,
   Check,
   ExternalLink,
+  Loader2,
   Maximize2,
   Minimize2,
   Plus,
   RefreshCw,
+  Server,
   Subtitles,
   Tv,
   Volume2,
 } from 'lucide-react';
 import { buildPlayerUrl, PLAYER_BALANCERS } from '../config/players';
+import {
+  applyEpisodeToRuIframeUrl,
+  fetchRuPlayers,
+  type RuPlayerSource,
+} from '../services/ruPlayers';
 import { makeMediaKey, useUserStore } from '../store/useUserStore';
 import type { MediaDetails } from '../types/media';
 
 interface VideoPlayerProps {
   details: MediaDetails;
   kpId?: number | null;
+  isKpLoading?: boolean;
   imdbRating?: number | null;
   kpRating?: number | null;
 }
@@ -30,9 +40,19 @@ const VOICEOVER_PRESETS = [
   'Оригинал + RU сабы',
 ];
 
-export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayerProps) {
+export function VideoPlayer({
+  details,
+  kpId,
+  isKpLoading = false,
+  imdbRating,
+  kpRating,
+}: VideoPlayerProps) {
   const preferredPlayerId = useUserStore((s) => s.preferredPlayerId);
   const setPreferredPlayerId = useUserStore((s) => s.setPreferredPlayerId);
+  const preferredRuSource = useUserStore((s) => s.preferredRuSource);
+  const setPreferredRuSource = useUserStore((s) => s.setPreferredRuSource);
+  const preferredMirrors = useUserStore((s) => s.preferredMirrors);
+  const setPreferredMirror = useUserStore((s) => s.setPreferredMirror);
   const entry = useUserStore((s) => s.entries[makeMediaKey(details.mediaType, details.id)]);
   const updateProgress = useUserStore((s) => s.updateProgress);
 
@@ -41,7 +61,10 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
   const [season, setSeason] = useState<number>(entry?.season ?? 1);
   const [episode, setEpisode] = useState<number>(entry?.episode ?? 1);
   const [voiceover, setVoiceover] = useState<string>(entry?.voiceover ?? '');
+  const [selectedTranslationId, setSelectedTranslationId] = useState<string>('');
   const [savedToast, setSavedToast] = useState(false);
+
+  const effectiveKpId = kpId ?? details.kpId ?? null;
 
   // Sync local progress controls if entry loads later (e.g., after cloud sync)
   useEffect(() => {
@@ -54,6 +77,7 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
       setEpisode(1);
       setVoiceover('');
     }
+    setSelectedTranslationId('');
   }, [details.id, details.mediaType, entry?.season, entry?.episode, entry?.voiceover]);
 
   useEffect(() => {
@@ -66,21 +90,111 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
   }, [cinemaMode]);
 
   const activeBalancer = useMemo(() => {
-    return (
-      PLAYER_BALANCERS.find((b) => b.id === preferredPlayerId) ?? PLAYER_BALANCERS[0]
-    );
+    return PLAYER_BALANCERS.find((b) => b.id === preferredPlayerId) ?? PLAYER_BALANCERS[0];
   }, [preferredPlayerId]);
 
+  const isRuMode = activeBalancer.mode === 'ru-aggregator';
+  const canQueryRuPlayers =
+    isRuMode && (Boolean(effectiveKpId || details.imdbId) || !isKpLoading);
+
+  const {
+    data: ruSources = [],
+    isLoading: isRuQueryLoading,
+    isFetching: isRuFetching,
+    refetch: refetchRuPlayers,
+  } = useQuery<RuPlayerSource[]>({
+    queryKey: [
+      'ru-players',
+      details.mediaType,
+      details.id,
+      details.imdbId ?? '',
+      effectiveKpId ?? '',
+    ],
+    queryFn: ({ signal }) =>
+      fetchRuPlayers({
+        mediaType: details.mediaType,
+        kpId: effectiveKpId,
+        imdbId: details.imdbId,
+        title: details.title,
+        originalTitle: details.originalTitle,
+        signal,
+      }),
+    enabled: canQueryRuPlayers,
+    staleTime: 1000 * 60 * 15,
+    gcTime: 1000 * 60 * 30,
+    retry: 1,
+    // Keep same-title sources mounted while kpId resolves in the background
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey?.[1] === details.mediaType && prevQuery?.queryKey?.[2] === details.id
+        ? prev
+        : undefined,
+  });
+
+  const isWaitingForRu =
+    isRuMode &&
+    ruSources.length === 0 &&
+    ((!effectiveKpId && !details.imdbId && isKpLoading) || isRuQueryLoading || isRuFetching);
+
+  const activeRuSource = useMemo<RuPlayerSource | null>(() => {
+    if (!isRuMode || ruSources.length === 0) return null;
+    if (preferredRuSource) {
+      const matched = ruSources.find((s) => s.id === preferredRuSource);
+      if (matched) return matched;
+    }
+    return ruSources[0];
+  }, [isRuMode, ruSources, preferredRuSource]);
+
+  // Reset selected translation whenever the active RU source changes
+  useEffect(() => {
+    setSelectedTranslationId('');
+  }, [activeRuSource?.id]);
+
+  const activeTranslation = useMemo(() => {
+    if (!activeRuSource || !activeRuSource.hasSwitchableTranslations || !selectedTranslationId) {
+      return null;
+    }
+    return activeRuSource.translations.find((t) => t.id === selectedTranslationId) ?? null;
+  }, [activeRuSource, selectedTranslationId]);
+
+  const activeMirrors = activeBalancer.mirrors ?? [];
+  const activeMirror = useMemo(() => {
+    if (activeMirrors.length === 0) return null;
+    const savedMirrorId = preferredMirrors?.[activeBalancer.id];
+    return activeMirrors.find((m) => m.id === savedMirrorId) ?? activeMirrors[0];
+  }, [activeBalancer.id, activeMirrors, preferredMirrors]);
+
   const embedUrl = useMemo(() => {
-    return buildPlayerUrl(activeBalancer, {
-      mediaType: details.mediaType,
-      tmdbId: details.id,
-      imdbId: details.imdbId,
-      kpId: kpId ?? details.kpId,
-      season,
-      episode,
-    });
-  }, [activeBalancer, details.mediaType, details.id, details.imdbId, details.kpId, kpId, season, episode]);
+    if (isRuMode) {
+      if (!activeRuSource) return '';
+      const rawUrl = activeTranslation?.iframeUrl ?? activeRuSource.iframeUrl;
+      return applyEpisodeToRuIframeUrl(rawUrl, activeRuSource.id, details.mediaType, season, episode);
+    }
+
+    return buildPlayerUrl(
+      activeBalancer,
+      {
+        mediaType: details.mediaType,
+        tmdbId: details.id,
+        imdbId: details.imdbId,
+        kpId: effectiveKpId,
+        season,
+        episode,
+      },
+      activeMirror?.id
+    );
+  }, [
+    isRuMode,
+    activeRuSource,
+    activeTranslation,
+    activeBalancer,
+    activeMirror,
+    details.mediaType,
+    details.id,
+    details.imdbId,
+    effectiveKpId,
+    season,
+    episode,
+  ]);
 
   const totalSeasons =
     details.seasons && details.seasons.length > 0
@@ -92,11 +206,7 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
     return found?.episodeCount && found.episodeCount > 0 ? found.episodeCount : 24;
   }, [details.seasons, season]);
 
-  const persistProgress = (
-    nextSeason: number,
-    nextEpisode: number,
-    nextVoiceover: string
-  ) => {
+  const persistProgress = (nextSeason: number, nextEpisode: number, nextVoiceover: string) => {
     updateProgress(
       {
         id: details.id,
@@ -132,6 +242,15 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
     persistProgress(nextSeason, nextEp, voiceover);
   };
 
+  const handleReload = () => {
+    setReloadNonce((n) => n + 1);
+    if (isRuMode) {
+      void refetchRuPlayers();
+    }
+  };
+
+  const origBalancer = PLAYER_BALANCERS.find((b) => b.id === 'orig-vidsrc') ?? PLAYER_BALANCERS[1];
+
   return (
     <>
       {/* Cinema Mode Backdrop Dimmer */}
@@ -145,7 +264,7 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
 
       <section
         id="video-player-section"
-        className={`relative rounded-2xl border border-white/[0.08] bg-[#141821] p-3 sm:p-4 ${
+        className={`relative scroll-mt-20 rounded-2xl border border-white/[0.08] bg-[#141821] p-3 sm:p-4 ${
           cinemaMode ? 'z-50 shadow-2xl shadow-black' : ''
         }`}
       >
@@ -192,24 +311,36 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setReloadNonce((n) => n + 1)}
+              onClick={handleReload}
               title="Перезагрузить плеер"
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
             >
-              <RefreshCw className="h-4 w-4" />
+              <RefreshCw className={`h-4 w-4 ${isRuFetching ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Обновить</span>
             </button>
 
-            <a
-              href={embedUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Открыть источник в новой вкладке"
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
-            >
-              <ExternalLink className="h-4 w-4" />
-              <span className="hidden sm:inline">Вкладка</span>
-            </a>
+            {embedUrl ? (
+              <a
+                href={embedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Открыть источник в новой вкладке"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
+              >
+                <ExternalLink className="h-4 w-4" />
+                <span className="hidden sm:inline">Вкладка</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled
+                title="Ожидание источника"
+                className="inline-flex min-h-[44px] cursor-not-allowed items-center gap-1.5 rounded-xl border border-white/5 bg-[#0B0D12]/60 px-3 text-xs font-semibold text-zinc-600"
+              >
+                <ExternalLink className="h-4 w-4" />
+                <span className="hidden sm:inline">Вкладка</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -235,21 +366,200 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
           </div>
         </div>
 
+        {/* Sub-Source / Server Selector Strip */}
+        <div className="mb-3 flex flex-col gap-2 rounded-xl border border-white/[0.07] bg-[#0B0D12] px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+          {isRuMode ? (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  <Server className="h-3.5 w-3.5" />
+                  Балансер:
+                </span>
+
+                {isWaitingForRu ? (
+                  <span className="inline-flex items-center gap-1.5 py-1 text-xs text-zinc-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E53935]" />
+                    Поиск доступных RU-плееров…
+                  </span>
+                ) : ruSources.length > 0 ? (
+                  ruSources.map((source) => {
+                    const isSelected = source.id === activeRuSource?.id;
+                    return (
+                      <button
+                        key={source.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => setPreferredRuSource(source.id)}
+                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          isSelected
+                            ? 'border-[#E53935]/70 bg-[#E53935]/20 text-white'
+                            : 'border-white/10 bg-[#141821] text-zinc-300 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        <span>{source.name}</span>
+                        {source.translations.length > 1 && (
+                          <span
+                            className={`rounded px-1 text-[10px] font-bold ${
+                              isSelected ? 'bg-[#E53935]/40 text-white' : 'bg-white/5 text-zinc-400'
+                            }`}
+                          >
+                            {source.translations.length}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <span className="py-1 text-xs text-zinc-400">RU-источники не найдены</span>
+                )}
+              </div>
+
+              {/* Translation selector (for balancers with switchable per-dub URLs like Alloha) */}
+              {activeRuSource && activeRuSource.hasSwitchableTranslations ? (
+                <div className="flex items-center gap-2 sm:shrink-0">
+                  <label
+                    htmlFor="ru-translation-select"
+                    className="text-[11px] font-medium text-zinc-400"
+                  >
+                    Озвучка:
+                  </label>
+                  <select
+                    id="ru-translation-select"
+                    value={selectedTranslationId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedTranslationId(nextId);
+                      const picked = activeRuSource.translations.find((t) => t.id === nextId);
+                      if (picked && !voiceover) {
+                        setVoiceover(picked.name);
+                      }
+                    }}
+                    className="h-8 max-w-[220px] rounded-lg border border-white/10 bg-[#141821] px-2.5 text-xs text-zinc-100 focus:border-[#E53935] focus:outline-none"
+                  >
+                    <option value="">По умолчанию (выбор в плеере)</option>
+                    {activeRuSource.translations.map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {tr.quality ? `${tr.name} (${tr.quality})` : tr.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : activeRuSource && (activeRuSource.quality || activeRuSource.translations.length > 0) ? (
+                <span className="text-[11px] text-zinc-400 sm:shrink-0">
+                  {[
+                    activeRuSource.quality,
+                    activeRuSource.translations.length > 0
+                      ? `${activeRuSource.translations.length} озвуч. внутри плеера`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <Server className="h-3.5 w-3.5" />
+                Сервер:
+              </span>
+              {activeMirrors.map((mirror) => {
+                const isSelected = mirror.id === activeMirror?.id;
+                return (
+                  <button
+                    key={mirror.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setPreferredMirror(activeBalancer.id, mirror.id)}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      isSelected
+                        ? 'border-[#E53935]/70 bg-[#E53935]/20 text-white'
+                        : 'border-white/10 bg-[#141821] text-zinc-300 hover:border-white/25 hover:text-white'
+                    }`}
+                  >
+                    <span>{mirror.label}</span>
+                    {mirror.qualityHint && (
+                      <span
+                        className={`hidden rounded px-1 text-[10px] font-medium sm:inline ${
+                          isSelected ? 'bg-[#E53935]/35 text-zinc-100' : 'bg-white/5 text-zinc-400'
+                        }`}
+                      >
+                        {mirror.qualityHint}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Strictly 16:9 Responsive Iframe Container */}
         <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black">
-          <iframe
-            key={`${activeBalancer.id}-${embedUrl}-${reloadNonce}`}
-            src={embedUrl}
-            title={`Плеер: ${details.title} (${activeBalancer.label})`}
-            className="h-full w-full border-0"
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-            allowFullScreen
-            referrerPolicy="origin"
-          />
+          {isWaitingForRu ? (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#0B0D12] p-6 text-center">
+              <Loader2 className="h-8 w-8 animate-spin text-[#E53935]" />
+              <div>
+                <p className="text-sm font-semibold text-zinc-200">
+                  Подбираем доступные RU-плееры…
+                </p>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Alloha · Collaps · VeoVeo · Kodik
+                </p>
+              </div>
+            </div>
+          ) : embedUrl ? (
+            <iframe
+              key={`${activeBalancer.id}-${embedUrl}-${reloadNonce}`}
+              src={embedUrl}
+              title={`Плеер: ${details.title} (${activeBalancer.label})`}
+              className="h-full w-full border-0"
+              allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+              allowFullScreen
+              referrerPolicy="origin"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#0B0D12] p-6 text-center">
+              <AlertCircle className="h-8 w-8 text-amber-400" />
+              <div className="max-w-md">
+                <p className="text-sm font-semibold text-zinc-100">
+                  Для этого тайтла не удалось найти RU-балансер
+                </p>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Возможно, русская озвучка ещё не вышла или сервер временно недоступен. Вы можете
+                  обновить список или открыть «Оригинал + Субтитры».
+                </p>
+              </div>
+              <div className="mt-1 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleReload}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#141821] px-4 text-xs font-semibold text-zinc-100 hover:border-white/30"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Повторить поиск
+                </button>
+                {origBalancer && (
+                  <button
+                    type="button"
+                    onClick={() => setPreferredPlayerId(origBalancer.id)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#E53935] px-4 text-xs font-bold text-white hover:bg-[#F44336]"
+                  >
+                    <Subtitles className="h-3.5 w-3.5" />
+                    Открыть «Оригинал + Субтитры»
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="mt-2.5 text-xs text-zinc-400">
-          {activeBalancer.description}
+          {activeBalancer.description}{' '}
+          <span className="text-zinc-500">
+            Если выбранный источник не запускается или ограничен по региону — переключите балансер
+            или сервер на панели выше.
+          </span>
         </p>
 
         {/* Manual Progress & Voiceover Tracker */}
@@ -360,7 +670,11 @@ export function VideoPlayer({ details, kpId, imdbRating, kpRating }: VideoPlayer
               </datalist>
             </div>
 
-            <div className={details.mediaType === 'tv' ? 'sm:col-span-2 flex items-end' : 'sm:col-span-3 flex items-end'}>
+            <div
+              className={
+                details.mediaType === 'tv' ? 'sm:col-span-2 flex items-end' : 'sm:col-span-3 flex items-end'
+              }
+            >
               <button
                 type="button"
                 onClick={() => persistProgress(season, episode, voiceover)}

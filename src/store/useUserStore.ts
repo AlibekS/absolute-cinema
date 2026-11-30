@@ -34,12 +34,16 @@ interface UpsertMediaPayload {
 interface UserStoreState {
   entries: Record<string, UserMediaEntry>;
   preferredPlayerId: string;
+  preferredRuSource: string;
+  preferredMirrors: Record<string, string>;
   user: AuthUserSummary | null;
   isSyncing: boolean;
   isRandomizerOpen: boolean;
 
   setUser: (user: AuthUserSummary | null) => void;
   setPreferredPlayerId: (playerId: string) => void;
+  setPreferredRuSource: (sourceId: string) => void;
+  setPreferredMirror: (balancerId: string, mirrorId: string) => void;
   openRandomizer: () => void;
   closeRandomizer: () => void;
 
@@ -107,12 +111,22 @@ export const useUserStore = create<UserStoreState>()(
     (set, get) => ({
       entries: {},
       preferredPlayerId: PLAYER_BALANCERS[0].id,
+      preferredRuSource: '',
+      preferredMirrors: {},
       user: null,
       isSyncing: false,
       isRandomizerOpen: false,
 
       setUser: (user) => set({ user }),
       setPreferredPlayerId: (playerId) => set({ preferredPlayerId: playerId }),
+      setPreferredRuSource: (sourceId) => set({ preferredRuSource: sourceId }),
+      setPreferredMirror: (balancerId, mirrorId) =>
+        set((state) => ({
+          preferredMirrors: {
+            ...state.preferredMirrors,
+            [balancerId]: mirrorId,
+          },
+        })),
       openRandomizer: () => set({ isRandomizerOpen: true }),
       closeRandomizer: () => set({ isRandomizerOpen: false }),
 
@@ -339,6 +353,8 @@ export const useUserStore = create<UserStoreState>()(
       partialize: (state) => ({
         entries: state.entries,
         preferredPlayerId: state.preferredPlayerId,
+        preferredRuSource: state.preferredRuSource,
+        preferredMirrors: state.preferredMirrors,
       }),
     }
   )

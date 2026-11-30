@@ -1,4 +1,4 @@
-const CACHE_NAME = 'absolute-cinema-v1';
+const CACHE_NAME = 'absolute-cinema-v2';
 const APP_SHELL = ['./', './index.html', './manifest.json', './favicon.svg'];
 
 self.addEventListener('install', (event) => {

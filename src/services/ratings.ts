@@ -141,7 +141,19 @@ async function fetchFromKinopoisk(
       const res = await fetch(url, { headers });
       if (res.ok) {
         const data = (await res.json()) as { items?: KpFilmResult[] };
-        const match = data.items?.[0];
+        const items = data.items ?? [];
+        const match = items.find((item) => {
+          if (params.imdbId && item.imdbId && item.imdbId !== params.imdbId) {
+            return false;
+          }
+          if (params.year && /^\d{4}$/.test(params.year) && item.year) {
+            const itemYear = Number(item.year);
+            if (Number.isFinite(itemYear) && Math.abs(itemYear - Number(params.year)) > 1) {
+              return false;
+            }
+          }
+          return true;
+        });
         if (match) {
           return {
             kpRating: typeof match.ratingKinopoisk === 'number' ? match.ratingKinopoisk : null,

@@ -167,7 +167,7 @@ async function queryMirror(
   param: 'kinopoisk' | 'imdb' | 'title',
   value: string,
   outerSignal?: AbortSignal
-): Promise<RuPlayerSource[]> {
+): Promise<{ sources: RuPlayerSource[]; ok: boolean }> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 8000);
 
@@ -175,7 +175,7 @@ async function queryMirror(
   if (outerSignal) {
     if (outerSignal.aborted) {
       window.clearTimeout(timeoutId);
-      return [];
+      return { sources: [], ok: false };
     }
     outerSignal.addEventListener('abort', onOuterAbort, { once: true });
   }
@@ -190,18 +190,18 @@ async function queryMirror(
       signal: controller.signal,
     });
 
-    if (!response.ok) return [];
+    if (!response.ok) return { sources: [], ok: false };
 
     const payload = (await response.json()) as RawKinoboxResponse | RawKinoboxPlayer[];
     if (Array.isArray(payload)) {
-      return parseRawPlayers(payload);
+      return { sources: parseRawPlayers(payload), ok: true };
     }
     if (payload && typeof payload === 'object' && Array.isArray(payload.data)) {
-      return parseRawPlayers(payload.data);
+      return { sources: parseRawPlayers(payload.data), ok: true };
     }
-    return [];
+    return { sources: [], ok: true };
   } catch {
-    return [];
+    return { sources: [], ok: false };
   } finally {
     window.clearTimeout(timeoutId);
     if (outerSignal) {
@@ -238,8 +238,8 @@ function buildKodikDirectSource(
 
 /**
  * Resolves live RU direct embed balancers (Alloha, Collaps, VeoVeo, Kodik, Turbo, etc.).
- * Priority: Kinopoisk ID -> IMDb ID -> Title fallback.
- * Never returns external cinema portals (only direct embed player iframes).
+ * Priority: exact Kinopoisk ID -> exact IMDb ID.
+ * Avoids fuzzy title search when exact IDs exist so unreleased/missing titles never load wrong movies.
  */
 export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPlayerSource[]> {
   const { kpId, imdbId, title, originalTitle, signal } = params;
@@ -253,21 +253,25 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
   }
 
   let resolved: RuPlayerSource[] = [];
+  let anyMirrorRespondedOk = false;
 
   for (const query of exactQueries) {
     for (const mirror of RU_PLAYERS_API_MIRRORS) {
       if (signal?.aborted) return [];
-      const found = await queryMirror(mirror, query.param, query.value, signal);
-      if (found.length > 0) {
-        resolved = found;
+      const result = await queryMirror(mirror, query.param, query.value, signal);
+      if (result.ok) {
+        anyMirrorRespondedOk = true;
+      }
+      if (result.sources.length > 0) {
+        resolved = result.sources;
         break;
       }
     }
     if (resolved.length > 0) break;
   }
 
-  // Fallback by title only if neither KP ID nor IMDb ID matched anything
-  if (resolved.length === 0) {
+  // Only allow title search if we have NO external IDs at all (never override exact ID miss with fuzzy match!)
+  if (resolved.length === 0 && exactQueries.length === 0) {
     const titleCandidates = Array.from(
       new Set([originalTitle?.trim(), title?.trim()].filter((v): v is string => Boolean(v)))
     );
@@ -275,9 +279,12 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
     for (const candidate of titleCandidates) {
       for (const mirror of RU_PLAYERS_API_MIRRORS) {
         if (signal?.aborted) return [];
-        const found = await queryMirror(mirror, 'title', candidate, signal);
-        if (found.length > 0) {
-          resolved = found;
+        const result = await queryMirror(mirror, 'title', candidate, signal);
+        if (result.ok) {
+          anyMirrorRespondedOk = true;
+        }
+        if (result.sources.length > 0) {
+          resolved = result.sources;
           break;
         }
       }
@@ -287,7 +294,13 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
 
   const apiResolvedCount = resolved.length;
 
-  // Last-resort fallback embed if JSON API mirrors are completely unreachable and we have kpId
+  // If mirrors answered cleanly with 0 streams for exact IDs, the title is genuinely not available yet.
+  // Do not inject fallback embeds that may show a 404 or unrelated movie.
+  if (apiResolvedCount === 0 && anyMirrorRespondedOk) {
+    return [];
+  }
+
+  // Last-resort fallback embed only when JSON API mirrors were completely unreachable
   if (apiResolvedCount === 0 && kpId && kpId > 0) {
     resolved.push({
       id: 'kinodivbox',
@@ -300,9 +313,9 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
     });
   }
 
-  // Append direct Kodik embed if not already present (great for anime, doramas & series)
+  // Append direct Kodik embed only when title already has verified streams or mirrors were unreachable
   const hasKodik = resolved.some((s) => s.id === 'kodik');
-  if (!hasKodik) {
+  if (!hasKodik && (apiResolvedCount > 0 || !anyMirrorRespondedOk)) {
     const kodikDirect = buildKodikDirectSource(kpId, imdbId);
     if (kodikDirect) {
       resolved = [...resolved, kodikDirect];

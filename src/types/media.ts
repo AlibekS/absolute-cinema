@@ -90,6 +90,7 @@ export interface CollectionInfo {
 }
 
 export interface MediaDetails extends MediaItem {
+  status?: string;
   tagline: string;
   genres: Genre[];
   runtime: number | null; // minutes

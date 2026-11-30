@@ -67,27 +67,36 @@ interface FetchRatingsParams {
   fallbackKpId?: number | null;
 }
 
-async function fetchFromOmdb(imdbId: string, apiKey: string): Promise<{ rating: number | null; votes: string | null }> {
+interface OmdbResult {
+  rating: number | null;
+  votes: string | null;
+  /** False on network/HTTP failures, i.e. when the answer must not be cached */
+  ok: boolean;
+}
+
+async function fetchFromOmdb(imdbId: string, apiKey: string): Promise<OmdbResult> {
   try {
     const res = await fetch(
       `https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(apiKey)}`
     );
-    if (!res.ok) return { rating: null, votes: null };
+    if (!res.ok) return { rating: null, votes: null, ok: false };
     const data = (await res.json()) as {
       Response?: string;
       imdbRating?: string;
       imdbVotes?: string;
     };
     if (data.Response !== 'True' || !data.imdbRating || data.imdbRating === 'N/A') {
-      return { rating: null, votes: null };
+      // A definitive "no rating" answer (unknown title / N/A) is safe to cache
+      return { rating: null, votes: null, ok: true };
     }
     const parsed = parseFloat(data.imdbRating);
     return {
       rating: Number.isFinite(parsed) ? parsed : null,
       votes: data.imdbVotes && data.imdbVotes !== 'N/A' ? data.imdbVotes : null,
+      ok: true,
     };
   } catch {
-    return { rating: null, votes: null };
+    return { rating: null, votes: null, ok: false };
   }
 }
 
@@ -100,14 +109,29 @@ interface KpFilmResult {
   imdbId?: string | null;
 }
 
+interface KinopoiskResult {
+  kpRating: number | null;
+  kpId: number | null;
+  imdbRating: number | null;
+  /** False on network/HTTP failures (rate limit, outage), i.e. when not to cache */
+  ok: boolean;
+}
+
 async function fetchFromKinopoisk(
   params: { imdbId?: string | null; keyword?: string; year?: string },
   apiKey: string
-): Promise<{ kpRating: number | null; kpId: number | null; imdbRating: number | null }> {
+): Promise<KinopoiskResult> {
   const headers = {
     'X-API-KEY': apiKey,
     'Content-Type': 'application/json',
   };
+  const toResult = (match: KpFilmResult): KinopoiskResult => ({
+    kpRating: typeof match.ratingKinopoisk === 'number' ? match.ratingKinopoisk : null,
+    kpId: match.kinopoiskId ?? match.filmId ?? null,
+    imdbRating: typeof match.ratingImdb === 'number' ? match.ratingImdb : null,
+    ok: true,
+  });
+  let hadFailure = false;
 
   try {
     // 1. Prefer exact lookup by imdbId via v2.2/films
@@ -118,12 +142,10 @@ async function fetchFromKinopoisk(
         const data = (await res.json()) as { items?: KpFilmResult[] };
         const match = data.items?.[0];
         if (match) {
-          return {
-            kpRating: typeof match.ratingKinopoisk === 'number' ? match.ratingKinopoisk : null,
-            kpId: match.kinopoiskId ?? match.filmId ?? null,
-            imdbRating: typeof match.ratingImdb === 'number' ? match.ratingImdb : null,
-          };
+          return toResult(match);
         }
+      } else {
+        hadFailure = true;
       }
     }
 
@@ -155,19 +177,18 @@ async function fetchFromKinopoisk(
           return true;
         });
         if (match) {
-          return {
-            kpRating: typeof match.ratingKinopoisk === 'number' ? match.ratingKinopoisk : null,
-            kpId: match.kinopoiskId ?? match.filmId ?? null,
-            imdbRating: typeof match.ratingImdb === 'number' ? match.ratingImdb : null,
-          };
+          return toResult(match);
         }
+      } else {
+        hadFailure = true;
       }
     }
   } catch {
     // Graceful degradation on network or rate limit failure
+    hadFailure = true;
   }
 
-  return { kpRating: null, kpId: null, imdbRating: null };
+  return { kpRating: null, kpId: null, imdbRating: null, ok: !hadFailure };
 }
 
 export async function fetchExternalRatings(params: FetchRatingsParams): Promise<ExternalRatings> {
@@ -188,10 +209,12 @@ export async function fetchExternalRatings(params: FetchRatingsParams): Promise<
   let kpId: number | null = params.fallbackKpId ?? null;
 
   const tasks: Promise<void>[] = [];
+  let allRequestsSucceeded = true;
 
   if (omdbApiKey && params.imdbId) {
     tasks.push(
       fetchFromOmdb(params.imdbId, omdbApiKey).then((res) => {
+        if (!res.ok) allRequestsSucceeded = false;
         if (res.rating !== null) imdbRating = res.rating;
         if (res.votes) imdbVotes = res.votes;
       })
@@ -208,6 +231,7 @@ export async function fetchExternalRatings(params: FetchRatingsParams): Promise<
         },
         kpApiKey
       ).then((res) => {
+        if (!res.ok) allRequestsSucceeded = false;
         if (res.kpRating !== null) kpRating = res.kpRating;
         if (res.kpId !== null) kpId = res.kpId;
         if (imdbRating === null && res.imdbRating !== null) {
@@ -230,8 +254,12 @@ export async function fetchExternalRatings(params: FetchRatingsParams): Promise<
     fetchedAt: Date.now(),
   };
 
-  // Only cache when we actually queried external APIs or have external ratings
-  if (omdbApiKey || kpApiKey || imdbRating !== null || kpRating !== null) {
+  // Cache only complete answers: a rate limit or outage must not hide ratings for 7 days
+  const queriedExternalApis = tasks.length > 0;
+  if (
+    allRequestsSucceeded &&
+    (queriedExternalApis || imdbRating !== null || kpRating !== null)
+  ) {
     saveCachedRating(cacheKey, result);
   }
 

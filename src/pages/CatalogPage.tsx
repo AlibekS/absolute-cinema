@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { DemoModeBanner } from '../components/DemoModeBanner';
 import { MediaCard } from '../components/MediaCard';
-import { FILTER_GENRES } from '../config/genres';
+import { FILTER_GENRES, getGenreName } from '../config/genres';
 import { fetchCatalogPage } from '../services/tmdb';
 import type { CatalogCategory, CatalogFilters } from '../types/media';
 
@@ -22,6 +22,15 @@ const DECADE_PRESETS: { label: string; from: number | null; to: number | null }[
   { label: '1990-е', from: 1990, to: 1999 },
   { label: 'До 1990', from: 1950, to: 1989 },
 ];
+
+export function parseGenreIdsParam(raw: string | null): number[] {
+  if (!raw) return [];
+  const ids = raw
+    .split(',')
+    .map((part) => Number(part.trim()))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  return Array.from(new Set(ids)).slice(0, 20);
+}
 
 export function CatalogPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -35,7 +44,9 @@ export function CatalogPage() {
   const [category, setCategory] = useState<CatalogCategory>(
     ['all', 'movie', 'tv', 'anime'].includes(initialCategory) ? initialCategory : 'all'
   );
-  const [genreIds, setGenreIds] = useState<number[]>([]);
+  const [genreIds, setGenreIds] = useState<number[]>(() =>
+    parseGenreIdsParam(searchParams.get('genres'))
+  );
   const [yearFrom, setYearFrom] = useState<number | null>(null);
   const [yearTo, setYearTo] = useState<number | null>(null);
   const [minRating, setMinRating] = useState<number>(
@@ -51,10 +62,11 @@ export function CatalogPage() {
   useEffect(() => {
     const next = new URLSearchParams();
     if (category !== 'all') next.set('category', category);
+    if (genreIds.length > 0) next.set('genres', genreIds.join(','));
     if (sortBy !== 'popularity.desc') next.set('sort', sortBy);
     if (minRating > 0) next.set('minRating', String(minRating));
     setSearchParams(next, { replace: true });
-  }, [category, sortBy, minRating, setSearchParams]);
+  }, [category, genreIds, sortBy, minRating, setSearchParams]);
 
   const filters: CatalogFilters = useMemo(
     () => ({
@@ -132,6 +144,17 @@ export function CatalogPage() {
     setMinRating(0);
     setSortBy('popularity.desc');
   };
+
+  // Genres from a link (e.g. TV-only genres) that are not in the preset list stay visible
+  const genreChips = useMemo(
+    () => [
+      ...FILTER_GENRES,
+      ...genreIds
+        .filter((id) => !FILTER_GENRES.some((g) => g.id === id))
+        .map((id) => ({ id, name: getGenreName(id) ?? `Жанр #${id}` })),
+    ],
+    [genreIds]
+  );
 
   const activeFilterCount =
     (category !== 'all' ? 1 : 0) +
@@ -238,7 +261,7 @@ export function CatalogPage() {
           <div>
             <p className="mb-2 text-xs font-medium text-zinc-400">Жанры</p>
             <div className="flex flex-wrap gap-1.5">
-              {FILTER_GENRES.map((genre) => {
+              {genreChips.map((genre) => {
                 const selected = genreIds.includes(genre.id);
                 return (
                   <button

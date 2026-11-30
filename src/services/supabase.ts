@@ -1,6 +1,20 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { getEffectiveApiKeys } from '../config/api';
 import type { UserMediaEntry, UserProfile } from '../types/media';
+import { sanitizeMediaEntry } from '../utils/mediaEntry';
+
+const DISPLAY_NAME_MAX = 40;
+const AVATAR_URL_MAX = 500;
+
+/** Mirrors `profiles_avatar_url_check`: only https URLs up to 500 chars are stored. */
+function toStorableAvatarUrl(url: string | null): string | null {
+  if (!url || url.length > AVATAR_URL_MAX || !url.startsWith('https://')) return null;
+  return url;
+}
+
+function toStorableDisplayName(name: string): string {
+  return name.trim().slice(0, DISPLAY_NAME_MAX);
+}
 
 let cachedClient: SupabaseClient | null = null;
 
@@ -117,9 +131,9 @@ export async function fetchUserProfile(
     await client.from('profiles').upsert(
       {
         id: userId,
-        display_name: fallback.displayName,
+        display_name: toStorableDisplayName(fallback.displayName),
         avatar_id: fallback.avatarId,
-        avatar_url: fallback.avatarUrl,
+        avatar_url: toStorableAvatarUrl(fallback.avatarUrl),
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }
@@ -140,9 +154,9 @@ export async function updateUserProfile(
   const { error } = await client.from('profiles').upsert(
     {
       id: userId,
-      display_name: profile.displayName.trim(),
+      display_name: toStorableDisplayName(profile.displayName),
       avatar_id: profile.avatarId,
-      avatar_url: profile.avatarUrl,
+      avatar_url: toStorableAvatarUrl(profile.avatarUrl),
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -175,7 +189,13 @@ interface SupabaseMediaRow {
   updated_at: number;
 }
 
-export function entryToRow(userId: string, entry: UserMediaEntry): SupabaseMediaRow {
+/**
+ * Converts a local entry into a database row, normalizing every field to the
+ * table's CHECK constraints. Returns null for entries that cannot be stored.
+ */
+export function entryToRow(userId: string, rawEntry: UserMediaEntry): SupabaseMediaRow | null {
+  const entry = sanitizeMediaEntry(rawEntry);
+  if (!entry) return null;
   return {
     user_id: userId,
     media_key: entry.key,
@@ -246,20 +266,46 @@ export async function pushMediaEntry(userId: string, entry: UserMediaEntry): Pro
   const client = getSupabaseClient();
   if (!client) return;
 
-  await client
+  const row = entryToRow(userId, entry);
+  if (!row) return;
+
+  const { error } = await client
     .from('user_media_lists')
-    .upsert(entryToRow(userId, entry), { onConflict: 'user_id,media_key' });
+    .upsert(row, { onConflict: 'user_id,media_key' });
+
+  if (error) {
+    throw error;
+  }
 }
 
 export async function deleteMediaEntryRemote(userId: string, mediaKey: string): Promise<void> {
   const client = getSupabaseClient();
   if (!client) return;
 
-  await client
+  const { error } = await client
     .from('user_media_lists')
     .delete()
     .eq('user_id', userId)
     .eq('media_key', mediaKey);
+
+  if (error) {
+    throw error;
+  }
+}
+
+export async function deleteMediaEntriesRemote(userId: string, mediaKeys: string[]): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client || mediaKeys.length === 0) return;
+
+  const { error } = await client
+    .from('user_media_lists')
+    .delete()
+    .eq('user_id', userId)
+    .in('media_key', mediaKeys);
+
+  if (error) {
+    throw error;
+  }
 }
 
 export async function pushAllEntries(
@@ -269,10 +315,16 @@ export async function pushAllEntries(
   const client = getSupabaseClient();
   if (!client) return;
 
-  const rows = Object.values(entries).map((entry) => entryToRow(userId, entry));
+  const rows = Object.values(entries)
+    .map((entry) => entryToRow(userId, entry))
+    .filter((row): row is SupabaseMediaRow => row !== null);
   if (rows.length === 0) return;
 
-  await client
+  const { error } = await client
     .from('user_media_lists')
     .upsert(rows, { onConflict: 'user_id,media_key' });
+
+  if (error) {
+    throw error;
+  }
 }

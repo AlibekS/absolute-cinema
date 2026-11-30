@@ -44,7 +44,7 @@
 
 ### 4. Supabase (аккаунты, профили, сброс пароля и синхронизация со смартфоном)
 1. Создайте бесплатный проект на [supabase.com](https://supabase.com/).
-2. Откройте **SQL Editor → New query**, вставьте содержимое [`supabase/schema.sql`](./supabase/schema.sql) и нажмите **Run** (создаст таблицы `user_media_lists`, `profiles`, RLS-политики и триггер автосоздания профиля).
+2. Откройте **SQL Editor → New query**, вставьте содержимое [`supabase/schema.sql`](./supabase/schema.sql) и нажмите **Run** (создаст таблицы `user_media_lists`, `profiles`, RLS-политики и триггер автосоздания профиля). Скрипт безопасно запускать повторно — после обновления `schema.sql` выполните его ещё раз, чтобы применить изменения триггеров и ограничений.
 3. В **Project Settings → API** скопируйте `Project URL` (`VITE_SUPABASE_URL`) и `anon public` key (`VITE_SUPABASE_ANON_KEY`).
 4. В **Authentication → URL Configuration** пропишите ваш URL GitHub Pages в поля **Site URL** и **Redirect URLs**:
    ```text
@@ -80,12 +80,15 @@ cp .env.example .env
 npm run dev
 ```
 
-Проверка типов и сборка:
+Тесты, проверка типов и сборка:
 
 ```bash
+npm test
 npm run typecheck
 npm run build
 ```
+
+Тесты используют Vitest + Testing Library (jsdom), а SQL-схема проверяется на встроенном PostgreSQL (PGlite) — отдельный сервер БД не нужен.
 
 ---
 

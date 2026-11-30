@@ -97,7 +97,9 @@ create policy "Users can delete own media list"
   to authenticated
   using (auth.uid() = user_id);
 
--- Лимит: максимум 1500 тайтлов на одного пользователя (защита 500 МБ квоты от спама)
+-- Лимит: максимум 1500 тайтлов на одного пользователя (защита 500 МБ квоты от спама).
+-- BEFORE INSERT срабатывает и для INSERT ... ON CONFLICT DO UPDATE (upsert), поэтому
+-- обновление уже сохранённого тайтла не должно считаться добавлением нового.
 create or replace function public.enforce_user_media_limit()
 returns trigger
 language plpgsql
@@ -107,6 +109,14 @@ as $$
 declare
   current_count integer;
 begin
+  if exists (
+    select 1
+    from public.user_media_lists
+    where user_id = new.user_id and media_key = new.media_key
+  ) then
+    return new;
+  end if;
+
   select count(*) into current_count
   from public.user_media_lists
   where user_id = new.user_id;

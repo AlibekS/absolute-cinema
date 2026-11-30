@@ -1,0 +1,345 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { PLAYER_BALANCERS } from '../config/players';
+import {
+  deleteMediaEntryRemote,
+  getSupabaseClient,
+  pullUserLibrary,
+  pushAllEntries,
+  pushMediaEntry,
+} from '../services/supabase';
+import type { MediaItem, MediaType, UserMediaEntry, WatchStatus } from '../types/media';
+
+export interface AuthUserSummary {
+  id: string;
+  email: string;
+}
+
+export function makeMediaKey(mediaType: MediaType, id: number): string {
+  return `${mediaType}:${id}`;
+}
+
+interface UpsertMediaPayload {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  originalTitle?: string;
+  posterPath: string | null;
+  releaseYear: string;
+  imdbRating?: number | null;
+  kpRating?: number | null;
+  tmdbRating?: number | null;
+}
+
+interface UserStoreState {
+  entries: Record<string, UserMediaEntry>;
+  preferredPlayerId: string;
+  user: AuthUserSummary | null;
+  isSyncing: boolean;
+  isRandomizerOpen: boolean;
+
+  setUser: (user: AuthUserSummary | null) => void;
+  setPreferredPlayerId: (playerId: string) => void;
+  openRandomizer: () => void;
+  closeRandomizer: () => void;
+
+  getEntry: (mediaType: MediaType, id: number) => UserMediaEntry | undefined;
+  setMediaStatus: (media: UpsertMediaPayload, status: WatchStatus | null) => void;
+  toggleWatchlist: (media: MediaItem) => void;
+  toggleFavorite: (media: UpsertMediaPayload) => void;
+  setPersonalRating: (media: UpsertMediaPayload, rating: number | null) => void;
+  updateProgress: (
+    media: UpsertMediaPayload,
+    progress: { season?: number; episode?: number; voiceover?: string; markWatching?: boolean }
+  ) => void;
+  removeEntry: (mediaType: MediaType, id: number) => void;
+
+  syncWithCloud: (userId: string) => Promise<void>;
+  signOutCloud: () => Promise<void>;
+
+  exportLibraryJson: () => string;
+  importLibraryJson: (rawJson: string) => { imported: number; error?: string };
+}
+
+function buildBaseEntry(
+  existing: UserMediaEntry | undefined,
+  media: UpsertMediaPayload
+): UserMediaEntry {
+  const now = Date.now();
+  const key = makeMediaKey(media.mediaType, media.id);
+  if (existing) {
+    return {
+      ...existing,
+      title: media.title || existing.title,
+      originalTitle: media.originalTitle || existing.originalTitle,
+      posterPath: media.posterPath ?? existing.posterPath,
+      releaseYear: media.releaseYear || existing.releaseYear,
+      imdbRating: media.imdbRating ?? existing.imdbRating,
+      kpRating: media.kpRating ?? existing.kpRating,
+      tmdbRating: media.tmdbRating ?? existing.tmdbRating,
+      updatedAt: now,
+    };
+  }
+  return {
+    key,
+    id: media.id,
+    mediaType: media.mediaType,
+    title: media.title,
+    originalTitle: media.originalTitle || media.title,
+    posterPath: media.posterPath,
+    releaseYear: media.releaseYear,
+    status: null,
+    isFavorite: false,
+    personalRating: null,
+    season: 1,
+    episode: 1,
+    voiceover: '',
+    imdbRating: media.imdbRating ?? null,
+    kpRating: media.kpRating ?? null,
+    tmdbRating: media.tmdbRating ?? null,
+    addedAt: now,
+    updatedAt: now,
+  };
+}
+
+export const useUserStore = create<UserStoreState>()(
+  persist(
+    (set, get) => ({
+      entries: {},
+      preferredPlayerId: PLAYER_BALANCERS[0].id,
+      user: null,
+      isSyncing: false,
+      isRandomizerOpen: false,
+
+      setUser: (user) => set({ user }),
+      setPreferredPlayerId: (playerId) => set({ preferredPlayerId: playerId }),
+      openRandomizer: () => set({ isRandomizerOpen: true }),
+      closeRandomizer: () => set({ isRandomizerOpen: false }),
+
+      getEntry: (mediaType, id) => get().entries[makeMediaKey(mediaType, id)],
+
+      setMediaStatus: (media, status) => {
+        const key = makeMediaKey(media.mediaType, media.id);
+        const existing = get().entries[key];
+        const next = buildBaseEntry(existing, media);
+        next.status = status;
+
+        // If cleared of all metadata, remove the entry
+        if (!next.status && !next.isFavorite && !next.personalRating && !next.voiceover) {
+          get().removeEntry(media.mediaType, media.id);
+          return;
+        }
+
+        set((state) => ({
+          entries: { ...state.entries, [key]: next },
+        }));
+
+        const user = get().user;
+        if (user) {
+          void pushMediaEntry(user.id, next);
+        }
+      },
+
+      toggleWatchlist: (media) => {
+        const key = makeMediaKey(media.mediaType, media.id);
+        const existing = get().entries[key];
+        const nextStatus: WatchStatus | null =
+          existing?.status === 'watchlist' ? null : 'watchlist';
+
+        get().setMediaStatus(
+          {
+            id: media.id,
+            mediaType: media.mediaType,
+            title: media.title,
+            originalTitle: media.originalTitle,
+            posterPath: media.posterPath,
+            releaseYear: media.releaseYear,
+            imdbRating: media.imdbRating,
+            kpRating: media.kpRating,
+            tmdbRating: media.voteAverage,
+          },
+          nextStatus
+        );
+      },
+
+      toggleFavorite: (media) => {
+        const key = makeMediaKey(media.mediaType, media.id);
+        const existing = get().entries[key];
+        const next = buildBaseEntry(existing, media);
+        next.isFavorite = !next.isFavorite;
+
+        if (!next.status && !next.isFavorite && !next.personalRating && !next.voiceover) {
+          get().removeEntry(media.mediaType, media.id);
+          return;
+        }
+
+        set((state) => ({
+          entries: { ...state.entries, [key]: next },
+        }));
+
+        const user = get().user;
+        if (user) {
+          void pushMediaEntry(user.id, next);
+        }
+      },
+
+      setPersonalRating: (media, rating) => {
+        const key = makeMediaKey(media.mediaType, media.id);
+        const existing = get().entries[key];
+        const next = buildBaseEntry(existing, media);
+        next.personalRating = rating;
+
+        set((state) => ({
+          entries: { ...state.entries, [key]: next },
+        }));
+
+        const user = get().user;
+        if (user) {
+          void pushMediaEntry(user.id, next);
+        }
+      },
+
+      updateProgress: (media, progress) => {
+        const key = makeMediaKey(media.mediaType, media.id);
+        const existing = get().entries[key];
+        const next = buildBaseEntry(existing, media);
+
+        if (typeof progress.season === 'number') {
+          next.season = Math.max(1, progress.season);
+        }
+        if (typeof progress.episode === 'number') {
+          next.episode = Math.max(1, progress.episode);
+        }
+        if (typeof progress.voiceover === 'string') {
+          next.voiceover = progress.voiceover;
+        }
+        if (progress.markWatching && !next.status) {
+          next.status = 'watching';
+        }
+
+        set((state) => ({
+          entries: { ...state.entries, [key]: next },
+        }));
+
+        const user = get().user;
+        if (user) {
+          void pushMediaEntry(user.id, next);
+        }
+      },
+
+      removeEntry: (mediaType, id) => {
+        const key = makeMediaKey(mediaType, id);
+        set((state) => {
+          const nextEntries = { ...state.entries };
+          delete nextEntries[key];
+          return { entries: nextEntries };
+        });
+
+        const user = get().user;
+        if (user) {
+          void deleteMediaEntryRemote(user.id, key);
+        }
+      },
+
+      syncWithCloud: async (userId) => {
+        set({ isSyncing: true });
+        try {
+          const remoteEntries = await pullUserLibrary(userId);
+          const localEntries = get().entries;
+          const merged: Record<string, UserMediaEntry> = { ...remoteEntries };
+
+          // Last-write-wins merge between local and cloud entries
+          for (const [key, local] of Object.entries(localEntries)) {
+            const remote = merged[key];
+            if (!remote || local.updatedAt > remote.updatedAt) {
+              merged[key] = local;
+            }
+          }
+
+          set({ entries: merged });
+          await pushAllEntries(userId, merged);
+        } catch {
+          // Stay operational with local data if cloud table isn't initialized yet
+        } finally {
+          set({ isSyncing: false });
+        }
+      },
+
+      signOutCloud: async () => {
+        const client = getSupabaseClient();
+        if (client) {
+          await client.auth.signOut();
+        }
+        set({ user: null });
+      },
+
+      exportLibraryJson: () => {
+        const payload = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          preferredPlayerId: get().preferredPlayerId,
+          entries: get().entries,
+        };
+        return JSON.stringify(payload, null, 2);
+      },
+
+      importLibraryJson: (rawJson) => {
+        try {
+          const parsed = JSON.parse(rawJson) as {
+            entries?: Record<string, UserMediaEntry>;
+            preferredPlayerId?: string;
+          };
+
+          if (!parsed || typeof parsed !== 'object' || !parsed.entries) {
+            return { imported: 0, error: 'Неверный формат файла: отсутствует поле entries.' };
+          }
+
+          const current = get().entries;
+          const nextEntries: Record<string, UserMediaEntry> = { ...current };
+          let imported = 0;
+
+          for (const [key, entry] of Object.entries(parsed.entries)) {
+            if (
+              entry &&
+              typeof entry.id === 'number' &&
+              (entry.mediaType === 'movie' || entry.mediaType === 'tv') &&
+              typeof entry.title === 'string'
+            ) {
+              nextEntries[key] = {
+                ...entry,
+                key,
+                season: entry.season || 1,
+                episode: entry.episode || 1,
+                voiceover: entry.voiceover || '',
+                addedAt: entry.addedAt || Date.now(),
+                updatedAt: entry.updatedAt || Date.now(),
+              };
+              imported += 1;
+            }
+          }
+
+          set({
+            entries: nextEntries,
+            preferredPlayerId: parsed.preferredPlayerId || get().preferredPlayerId,
+          });
+
+          const user = get().user;
+          if (user && imported > 0) {
+            void pushAllEntries(user.id, nextEntries);
+          }
+
+          return { imported };
+        } catch {
+          return { imported: 0, error: 'Не удалось разобрать JSON-файл.' };
+        }
+      },
+    }),
+    {
+      name: 'absolute-cinema-user-store-v1',
+      partialize: (state) => ({
+        entries: state.entries,
+        preferredPlayerId: state.preferredPlayerId,
+      }),
+    }
+  )
+);

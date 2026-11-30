@@ -1,0 +1,21 @@
+{
+  "name": "Absolute Cinema",
+  "short_name": "Cinema",
+  "description": "Агрегатор фильмов, сериалов и аниме с рейтингами IMDb, КП и TMDb",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0B0D12",
+  "theme_color": "#0B0D12",
+  "lang": "ru",
+  "categories": ["entertainment", "video"],
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

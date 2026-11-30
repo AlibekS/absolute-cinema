@@ -117,6 +117,8 @@ async function tmdbFetch<T>(
 
 export interface HomePageData {
   hero: MediaItem;
+  heroItems: MediaItem[];
+  digitalReleases: MediaItem[];
   trending: MediaItem[];
   nowPlaying: MediaItem[];
   topTv: MediaItem[];
@@ -125,7 +127,93 @@ export interface HomePageData {
   isDemoMode: boolean;
 }
 
+function formatLocalIsoDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getIsoDateOffset(daysOffset: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + daysOffset);
+  return formatLocalIsoDate(date);
+}
+
+function isAlreadyReleased(item: MediaItem, todayIso: string): boolean {
+  const raw = item.releaseDate?.trim() ?? '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  return raw <= todayIso;
+}
+
+/**
+ * Selects up to `limit` (default 7) Hero slides by interleaving fresh digital releases
+ * and weekly trends without duplicates, filtering to already-released titles with a
+ * backdrop and Russian overview, and prioritizing titles rated >= 6.0.
+ */
+export function selectHeroItems(
+  digitalReleases: MediaItem[],
+  trending: MediaItem[],
+  todayIso: string = getIsoDateOffset(0),
+  limit = 7
+): MediaItem[] {
+  const combined: MediaItem[] = [];
+  const seen = new Set<string>();
+  const maxLen = Math.max(digitalReleases.length, trending.length);
+
+  const pushUnique = (item: MediaItem | undefined) => {
+    if (!item) return;
+    const key = `${item.mediaType}:${item.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    combined.push(item);
+  };
+
+  for (let i = 0; i < maxLen; i += 1) {
+    pushUnique(digitalReleases[i]);
+    pushUnique(trending[i]);
+  }
+
+  const releasedWithFullMeta = combined.filter(
+    (item) =>
+      isAlreadyReleased(item, todayIso) &&
+      Boolean(item.backdropPath) &&
+      Boolean(item.overview.trim())
+  );
+
+  const strong = releasedWithFullMeta.filter((item) => item.voteAverage >= 6.0);
+  const regular = releasedWithFullMeta.filter((item) => item.voteAverage < 6.0);
+  const picked: MediaItem[] = [...strong, ...regular].slice(0, limit);
+
+  if (picked.length < limit) {
+    const pickedKeys = new Set(picked.map((item) => `${item.mediaType}:${item.id}`));
+    const fallbackReleased = combined.filter(
+      (item) =>
+        !pickedKeys.has(`${item.mediaType}:${item.id}`) &&
+        isAlreadyReleased(item, todayIso) &&
+        Boolean(item.backdropPath)
+    );
+    for (const item of fallbackReleased) {
+      if (picked.length >= limit) break;
+      picked.push(item);
+    }
+  }
+
+  if (picked.length === 0) {
+    const firstValid =
+      combined.find((item) => isAlreadyReleased(item, todayIso)) ??
+      combined[0] ??
+      MOCK_MEDIA_ITEMS[0];
+    return [firstValid];
+  }
+
+  return picked;
+}
+
 export async function fetchHomePageData(): Promise<HomePageData> {
+  const todayIso = getIsoDateOffset(0);
+  const since180Iso = getIsoDateOffset(-180);
+
   const { tmdbApiKey } = getEffectiveApiKeys();
   if (!tmdbApiKey) {
     const movies = MOCK_MEDIA_ITEMS.filter((i) => i.mediaType === 'movie');
@@ -136,9 +224,17 @@ export async function fetchHomePageData(): Promise<HomePageData> {
     const highRated = [...MOCK_MEDIA_ITEMS].sort(
       (a, b) => (b.imdbRating ?? b.voteAverage) - (a.imdbRating ?? a.voteAverage)
     );
+    const digitalReleases = [...movies].sort((a, b) =>
+      b.releaseDate.localeCompare(a.releaseDate)
+    );
+    const trending = MOCK_MEDIA_ITEMS.slice(0, 12);
+    const heroItems = selectHeroItems(digitalReleases, trending, todayIso, 7);
+
     return {
-      hero: MOCK_MEDIA_ITEMS[0],
-      trending: MOCK_MEDIA_ITEMS.slice(0, 12),
+      hero: heroItems[0],
+      heroItems,
+      digitalReleases,
+      trending,
       nowPlaying: movies,
       topTv: tv,
       anime,
@@ -147,30 +243,42 @@ export async function fetchHomePageData(): Promise<HomePageData> {
     };
   }
 
-  const [trendingRes, nowPlayingRes, topTvRes, animeRes, topRatedRes] = await Promise.all([
-    tmdbFetch<TmdbPagedResponse>('/trending/all/week', { page: 1 }),
-    tmdbFetch<TmdbPagedResponse>('/movie/now_playing', { page: 1, region: 'RU' }),
-    tmdbFetch<TmdbPagedResponse>('/tv/top_rated', { page: 1 }),
-    tmdbFetch<TmdbPagedResponse>('/discover/tv', {
-      page: 1,
-      with_genres: '16',
-      with_original_language: 'ja',
-      sort_by: 'popularity.desc',
-    }),
-    tmdbFetch<TmdbPagedResponse>('/movie/top_rated', { page: 1 }),
-  ]);
+  const [digitalRes, trendingRes, nowPlayingRes, topTvRes, animeRes, topRatedRes] =
+    await Promise.all([
+      tmdbFetch<TmdbPagedResponse>('/discover/movie', {
+        page: 1,
+        with_release_type: '4',
+        'release_date.lte': todayIso,
+        'release_date.gte': since180Iso,
+        sort_by: 'popularity.desc',
+        'vote_count.gte': 20,
+      }),
+      tmdbFetch<TmdbPagedResponse>('/trending/all/week', { page: 1 }),
+      tmdbFetch<TmdbPagedResponse>('/movie/now_playing', { page: 1, region: 'RU' }),
+      tmdbFetch<TmdbPagedResponse>('/tv/top_rated', { page: 1 }),
+      tmdbFetch<TmdbPagedResponse>('/discover/tv', {
+        page: 1,
+        with_genres: '16',
+        with_original_language: 'ja',
+        sort_by: 'popularity.desc',
+      }),
+      tmdbFetch<TmdbPagedResponse>('/movie/top_rated', { page: 1 }),
+    ]);
+
+  const digitalReleases = digitalRes.results
+    .map((item) => normalizeMediaItem(item, 'movie'))
+    .filter((item) => isAlreadyReleased(item, todayIso));
 
   const trending = trendingRes.results
     .filter((item) => item.media_type === 'movie' || item.media_type === 'tv')
     .map((item) => normalizeMediaItem(item));
 
-  const heroCandidate =
-    trending.find((item) => Boolean(item.backdropPath && item.overview)) ??
-    trending[0] ??
-    MOCK_MEDIA_ITEMS[0];
+  const heroItems = selectHeroItems(digitalReleases, trending, todayIso, 7);
 
   return {
-    hero: heroCandidate,
+    hero: heroItems[0],
+    heroItems,
+    digitalReleases,
     trending,
     nowPlaying: nowPlayingRes.results.map((item) => normalizeMediaItem(item, 'movie')),
     topTv: topTvRes.results.map((item) => normalizeMediaItem(item, 'tv')),

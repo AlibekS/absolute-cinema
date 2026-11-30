@@ -424,7 +424,7 @@ export function Layout({ children }: LayoutProps) {
               Каталог
             </Link>
             <Link to="/profile?tab=settings" className="hover:text-zinc-300">
-              Настройки API
+              Настройки
             </Link>
           </div>
         </div>

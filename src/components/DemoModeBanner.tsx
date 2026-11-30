@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Key, X } from 'lucide-react';
+import { Info, X } from 'lucide-react';
 import { hasTmdbApiKey } from '../config/api';
 
 export function DemoModeBanner() {
@@ -12,20 +11,15 @@ export function DemoModeBanner() {
     <div className="mx-4 mt-4 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 sm:mx-6 lg:mx-8">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5">
-          <Key className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="font-medium text-amber-100">
-              Демо-режим: API-ключ TMDb не задан
+              Демо-режим каталога
             </p>
             <p className="mt-0.5 text-xs text-amber-200/80">
-              Показана встроенная подборка фильмов, сериалов и аниме. Чтобы открыть полный каталог и живой поиск по всей базе TMDb, добавьте бесплатный ключ в{' '}
-              <Link
-                to="/profile?tab=settings"
-                className="font-semibold text-amber-300 underline decoration-amber-300/60 underline-offset-2 hover:text-white"
-              >
-                настройках профиля
-              </Link>
-              .
+              Показана встроенная подборка фильмов, сериалов и аниме. Полный каталог TMDb
+              подключается администратором через переменную окружения{' '}
+              <code className="text-amber-200">VITE_TMDB_API_KEY</code>.
             </p>
           </div>
         </div>

@@ -42,10 +42,24 @@
 2. В личном кабинете скопируйте `X-API-KEY` и укажите его в `VITE_KP_API_KEY`.
 > Приложение кэширует рейтинги в `localStorage` на **7 дней**, чтобы беречь суточные лимиты бесплатных API.
 
-### 4. Supabase (опционально — для синхронизации между ПК и телефоном)
+### 4. Supabase (аккаунты, профили, сброс пароля и синхронизация со смартфоном)
 1. Создайте бесплатный проект на [supabase.com](https://supabase.com/).
-2. Откройте **SQL Editor** и выполните скрипт из файла [`supabase/schema.sql`](./supabase/schema.sql).
-3. В разделе **Project Settings → API** скопируйте `Project URL` (`VITE_SUPABASE_URL`) и `anon public` key (`VITE_SUPABASE_ANON_KEY`).
+2. Откройте **SQL Editor → New query**, вставьте содержимое [`supabase/schema.sql`](./supabase/schema.sql) и нажмите **Run** (создаст таблицы `user_media_lists`, `profiles`, RLS-политики и триггер автосоздания профиля).
+3. В **Project Settings → API** скопируйте `Project URL` (`VITE_SUPABASE_URL`) и `anon public` key (`VITE_SUPABASE_ANON_KEY`).
+4. В **Authentication → URL Configuration** пропишите ваш URL GitHub Pages в поля **Site URL** и **Redirect URLs**:
+   ```text
+   https://<username>.github.io/<repo-name>/
+   ```
+   *(Это обязательно для корректной работы сброса пароля, Magic Link и входа через Google).*
+
+#### Включение входа через Google (OAuth, бесплатно)
+1. В Supabase откройте **Authentication → Providers → Google**, скопируйте оттуда **Callback URL** (вида `https://<project-ref>.supabase.co/auth/v1/callback`).
+2. Откройте [Google Cloud Console](https://console.cloud.google.com/) → создайте проект → **APIs & Services → OAuth consent screen** (тип *External*, заполните название приложения и email).
+3. Перейдите в **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+   - **Application type:** *Web application*
+   - **Authorized JavaScript origins:** `https://<username>.github.io`
+   - **Authorized redirect URIs:** вставьте **Callback URL** из шага 1.
+4. Скопируйте выданные **Client ID** и **Client Secret** в Supabase (**Authentication → Providers → Google**) и включите тумблер **Enable Sign in with Google** → **Save**.
 
 ---
 

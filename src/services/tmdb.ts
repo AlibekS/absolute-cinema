@@ -6,6 +6,7 @@ import type {
   MediaDetails,
   MediaItem,
   MediaType,
+  PersonSummary,
   SeasonSummary,
   VideoTrailer,
 } from '../types/media';
@@ -312,10 +313,109 @@ export async function fetchCatalogPage(
   };
 }
 
-export async function searchMedia(query: string, page = 1): Promise<PaginatedMediaResult> {
+export interface SearchMediaResult extends PaginatedMediaResult {
+  people: PersonSummary[];
+  matchedPerson?: PersonSummary | null;
+}
+
+interface TmdbRawPerson {
+  id: number;
+  media_type?: string;
+  name?: string;
+  profile_path?: string | null;
+  known_for_department?: string;
+  known_for?: TmdbRawItem[];
+}
+
+function translateDepartment(dept?: string): string {
+  switch (dept) {
+    case 'Acting':
+      return 'Актёр / Актриса';
+    case 'Directing':
+      return 'Режиссёр';
+    case 'Writing':
+      return 'Сценарист';
+    case 'Production':
+      return 'Продюсер';
+    default:
+      return 'Киноиндустрия';
+  }
+}
+
+export async function fetchPersonFilmography(
+  personId: number,
+  fallbackName = ''
+): Promise<{ person: PersonSummary; items: MediaItem[]; isDemoMode: boolean }> {
+  const { tmdbApiKey } = getEffectiveApiKeys();
+  if (!tmdbApiKey) {
+    return {
+      person: {
+        id: personId,
+        name: fallbackName || 'Актёр',
+        profilePath: null,
+        knownForDepartment: 'Актёр / Актриса',
+        knownForTitles: [],
+      },
+      items: MOCK_MEDIA_ITEMS.slice(0, 8),
+      isDemoMode: true,
+    };
+  }
+
+  const [personRes, creditsRes] = await Promise.all([
+    tmdbFetch<{
+      id: number;
+      name: string;
+      profile_path?: string | null;
+      known_for_department?: string;
+    }>(`/person/${personId}`),
+    tmdbFetch<{
+      cast?: TmdbRawItem[];
+      crew?: (TmdbRawItem & { job?: string })[];
+    }>(`/person/${personId}/combined_credits`),
+  ]);
+
+  const combinedRaw: TmdbRawItem[] = [
+    ...(creditsRes.cast ?? []),
+    ...(creditsRes.crew ?? []).filter(
+      (c) => c.job === 'Director' || c.job === 'Creator' || c.job === 'Screenplay'
+    ),
+  ];
+
+  const seen = new Set<string>();
+  const items: MediaItem[] = [];
+
+  for (const raw of combinedRaw) {
+    if (raw.media_type !== 'movie' && raw.media_type !== 'tv') continue;
+    const item = normalizeMediaItem(raw);
+    const key = `${item.mediaType}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
+  }
+
+  items.sort((a, b) => {
+    const scoreA = (a.popularity ?? 0) + (a.voteCount > 50 ? 25 : 0);
+    const scoreB = (b.popularity ?? 0) + (b.voteCount > 50 ? 25 : 0);
+    return scoreB - scoreA;
+  });
+
+  return {
+    person: {
+      id: personRes.id,
+      name: personRes.name || fallbackName,
+      profilePath: personRes.profile_path ?? null,
+      knownForDepartment: translateDepartment(personRes.known_for_department),
+      knownForTitles: items.slice(0, 3).map((i) => i.title),
+    },
+    items,
+    isDemoMode: false,
+  };
+}
+
+export async function searchMedia(query: string, page = 1): Promise<SearchMediaResult> {
   const trimmed = query.trim();
   if (!trimmed) {
-    return { items: [], page: 1, totalPages: 1, totalResults: 0, isDemoMode: false };
+    return { items: [], people: [], page: 1, totalPages: 1, totalResults: 0, isDemoMode: false };
   }
 
   const { tmdbApiKey } = getEffectiveApiKeys();
@@ -330,6 +430,7 @@ export async function searchMedia(query: string, page = 1): Promise<PaginatedMed
     );
     return {
       items: matched,
+      people: [],
       page: 1,
       totalPages: 1,
       totalResults: matched.length,
@@ -337,18 +438,75 @@ export async function searchMedia(query: string, page = 1): Promise<PaginatedMed
     };
   }
 
-  const res = await tmdbFetch<TmdbPagedResponse>('/search/multi', {
+  const res = await tmdbFetch<TmdbPagedResponse<TmdbRawItem & TmdbRawPerson>>('/search/multi', {
     query: trimmed,
     page,
     include_adult: false,
   });
 
-  const filtered = res.results
+  const mediaItems = res.results
     .filter((item) => item.media_type === 'movie' || item.media_type === 'tv')
     .map((item) => normalizeMediaItem(item));
 
+  const people: PersonSummary[] = res.results
+    .filter((item) => item.media_type === 'person' && Boolean(item.name))
+    .map((p) => ({
+      id: p.id,
+      name: p.name!,
+      profilePath: p.profile_path ?? null,
+      knownForDepartment: translateDepartment(p.known_for_department),
+      knownForTitles: (p.known_for ?? [])
+        .map((k) => k.title || k.name || '')
+        .filter(Boolean)
+        .slice(0, 3),
+    }));
+
+  // If the user searched for an actor/director by name and no movies matched directly,
+  // automatically fetch the top matched person's filmography so results appear immediately.
+  if (mediaItems.length === 0 && people.length > 0 && page === 1) {
+    try {
+      const filmography = await fetchPersonFilmography(people[0].id, people[0].name);
+      return {
+        items: filmography.items,
+        people,
+        matchedPerson: filmography.person,
+        page: 1,
+        totalPages: 1,
+        totalResults: filmography.items.length,
+        isDemoMode: false,
+      };
+    } catch {
+      // Fall back to known_for entries from search/multi
+      const knownForItems: MediaItem[] = [];
+      const seen = new Set<string>();
+      for (const rawPerson of res.results) {
+        if (rawPerson.media_type !== 'person' || !rawPerson.known_for) continue;
+        for (const k of rawPerson.known_for) {
+          if (k.media_type !== 'movie' && k.media_type !== 'tv') continue;
+          const normalized = normalizeMediaItem(k);
+          const key = `${normalized.mediaType}:${normalized.id}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            knownForItems.push(normalized);
+          }
+        }
+      }
+      return {
+        items: knownForItems,
+        people,
+        matchedPerson: people[0],
+        page: 1,
+        totalPages: 1,
+        totalResults: knownForItems.length,
+        isDemoMode: false,
+      };
+    }
+  }
+
   return {
-    items: filtered,
+    items: mediaItems,
+    people,
+    matchedPerson: null,
     page: res.page,
     totalPages: Math.min(res.total_pages, 500),
     totalResults: res.total_results,

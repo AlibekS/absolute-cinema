@@ -1,6 +1,6 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { getEffectiveApiKeys } from '../config/api';
-import type { UserMediaEntry } from '../types/media';
+import type { UserMediaEntry, UserProfile } from '../types/media';
 
 let cachedClient: SupabaseClient | null = null;
 
@@ -10,11 +10,141 @@ export function getSupabaseClient(): SupabaseClient | null {
   if (!supabaseUrl || !supabaseAnonKey) return null;
   cachedClient = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
+      flowType: 'pkce',
       persistSession: true,
       autoRefreshToken: true,
+      detectSessionInUrl: true,
     },
   });
   return cachedClient;
+}
+
+/**
+ * Clean origin + pathname URL without hash or query params so Supabase PKCE
+ * redirects (?code=...) work cleanly on GitHub Pages with HashRouter.
+ */
+export function getAuthRedirectUrl(): string {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+export function extractFallbackProfile(authUser: User): UserProfile {
+  const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+  const rawName =
+    (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    (authUser.email ? authUser.email.split('@')[0] : 'Киноман');
+
+  const rawAvatarUrl =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+    (typeof meta.picture === 'string' && meta.picture.trim()) ||
+    null;
+
+  return {
+    displayName: rawName,
+    avatarId: rawAvatarUrl ? 'google' : 'clapper',
+    avatarUrl: rawAvatarUrl,
+  };
+}
+
+export function translateAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return 'Неверный Email или пароль. Проверьте данные или воспользуйтесь сбросом пароля.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Email ещё не подтверждён. Проверьте почту и перейдите по ссылке из письма.';
+  }
+  if (lower.includes('user already registered')) {
+    return 'Пользователь с таким Email уже зарегистрирован. Попробуйте войти.';
+  }
+  if (lower.includes('password should be at least')) {
+    return 'Пароль должен содержать минимум 6 символов.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Слишком много попыток. Подождите минуту и попробуйте снова.';
+  }
+  if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+    return 'Вход через Google ещё не включён в настройках Supabase (Authentication → Providers → Google).';
+  }
+  if (lower.includes('invalid email')) {
+    return 'Проверьте корректность Email-адреса.';
+  }
+  return message;
+}
+
+interface SupabaseProfileRow {
+  id: string;
+  display_name: string;
+  avatar_id: string;
+  avatar_url: string | null;
+}
+
+export async function fetchUserProfile(
+  userId: string,
+  fallback: UserProfile
+): Promise<UserProfile> {
+  const client = getSupabaseClient();
+  if (!client) return fallback;
+
+  try {
+    const { data, error } = await client
+      .from('profiles')
+      .select('id, display_name, avatar_id, avatar_url')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error) {
+      return fallback;
+    }
+
+    if (data) {
+      const row = data as SupabaseProfileRow;
+      return {
+        displayName: row.display_name || fallback.displayName,
+        avatarId: row.avatar_id || fallback.avatarId,
+        avatarUrl: row.avatar_url ?? fallback.avatarUrl,
+      };
+    }
+
+    // Create initial profile row if trigger hasn't created one yet
+    await client.from('profiles').upsert(
+      {
+        id: userId,
+        display_name: fallback.displayName,
+        avatar_id: fallback.avatarId,
+        avatar_url: fallback.avatarUrl,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function updateUserProfile(
+  userId: string,
+  profile: UserProfile
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+
+  const { error } = await client.from('profiles').upsert(
+    {
+      id: userId,
+      display_name: profile.displayName.trim(),
+      avatar_id: profile.avatarId,
+      avatar_url: profile.avatarUrl,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    throw error;
+  }
 }
 
 interface SupabaseMediaRow {

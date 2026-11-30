@@ -43,6 +43,20 @@ export interface CastMember {
   profilePath: string | null;
 }
 
+export interface PersonSummary {
+  id: number;
+  name: string;
+  profilePath: string | null;
+  knownForDepartment: string;
+  knownForTitles: string[];
+}
+
+export interface UserProfile {
+  displayName: string;
+  avatarId: string;
+  avatarUrl: string | null;
+}
+
 export interface CrewMember {
   id: number;
   name: string;

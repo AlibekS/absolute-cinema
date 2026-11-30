@@ -324,42 +324,49 @@ export function WatchPage() {
                     </button>
 
                     {statusMenuOpen && (
-                      <div className="absolute left-0 top-12 z-30 w-52 overflow-hidden rounded-xl border border-white/10 bg-[#141821] p-1 shadow-2xl shadow-black/80">
-                        {WATCH_STATUS_ORDER.map((status: WatchStatus) => {
-                          const meta = WATCH_STATUS_META[status];
-                          const active = entry?.status === status;
-                          return (
+                      <>
+                        <div
+                          className="fixed inset-0 z-20"
+                          onClick={() => setStatusMenuOpen(false)}
+                          aria-hidden="true"
+                        />
+                        <div className="absolute left-0 top-12 z-30 w-52 overflow-hidden rounded-xl border border-white/10 bg-[#141821] p-1 shadow-2xl shadow-black/80">
+                          {WATCH_STATUS_ORDER.map((status: WatchStatus) => {
+                            const meta = WATCH_STATUS_META[status];
+                            const active = entry?.status === status;
+                            return (
+                              <button
+                                key={status}
+                                type="button"
+                                onClick={() => {
+                                  setMediaStatus(mediaPayload, active ? null : status);
+                                  setStatusMenuOpen(false);
+                                }}
+                                className={`flex min-h-[44px] w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium transition-colors ${
+                                  active
+                                    ? 'bg-white/10 text-white'
+                                    : 'text-zinc-300 hover:bg-white/5 hover:text-white'
+                                }`}
+                              >
+                                <span className={meta.colorClass}>{meta.label}</span>
+                                {active && <span className="text-xs text-zinc-400">✓</span>}
+                              </button>
+                            );
+                          })}
+                          {entry?.status && (
                             <button
-                              key={status}
                               type="button"
                               onClick={() => {
-                                setMediaStatus(mediaPayload, active ? null : status);
+                                setMediaStatus(mediaPayload, null);
                                 setStatusMenuOpen(false);
                               }}
-                              className={`flex min-h-[44px] w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium transition-colors ${
-                                active
-                                  ? 'bg-white/10 text-white'
-                                  : 'text-zinc-300 hover:bg-white/5 hover:text-white'
-                              }`}
+                              className="mt-1 flex min-h-[44px] w-full items-center rounded-lg border-t border-white/[0.06] px-3 text-left text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-rose-300"
                             >
-                              <span className={meta.colorClass}>{meta.label}</span>
-                              {active && <span className="text-xs text-zinc-400">✓</span>}
+                              Убрать из списков
                             </button>
-                          );
-                        })}
-                        {entry?.status && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMediaStatus(mediaPayload, null);
-                              setStatusMenuOpen(false);
-                            }}
-                            className="mt-1 flex min-h-[40px] w-full items-center rounded-lg border-t border-white/[0.06] px-3 text-left text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-rose-300"
-                          >
-                            Убрать из списков
-                          </button>
-                        )}
-                      </div>
+                          )}
+                        </div>
+                      </>
                     )}
                   </div>
 
@@ -409,7 +416,7 @@ export function WatchPage() {
                       <span className="text-zinc-500">Не оценено</span>
                     )}
                   </div>
-                  <div className="grid grid-cols-10 gap-1">
+                  <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10 sm:gap-1">
                     {Array.from({ length: 10 }, (_, idx) => {
                       const score = idx + 1;
                       const isSelected = entry?.personalRating === score;
@@ -421,7 +428,7 @@ export function WatchPage() {
                           onClick={() =>
                             setPersonalRating(mediaPayload, isSelected ? null : score)
                           }
-                          className={`flex h-9 items-center justify-center rounded-lg border text-xs font-bold transition-colors ${
+                          className={`flex h-11 items-center justify-center rounded-lg border text-xs font-bold transition-colors sm:h-9 ${
                             isSelected
                               ? 'border-[#F5C518] bg-[#F5C518] text-black'
                               : isFilled
@@ -466,7 +473,11 @@ export function WatchPage() {
                     <button
                       key={actor.id}
                       type="button"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(actor.name)}`)}
+                      onClick={() =>
+                        navigate(
+                          `/search?person=${actor.id}&name=${encodeURIComponent(actor.name)}`
+                        )
+                      }
                       className="carousel-item flex w-36 shrink-0 items-center gap-2.5 rounded-xl border border-white/[0.07] bg-[#141821] p-2 text-left transition-colors hover:border-white/20 hover:bg-[#1B2130]"
                     >
                       <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full bg-[#0B0D12]">

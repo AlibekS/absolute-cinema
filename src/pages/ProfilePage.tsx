@@ -3,31 +3,40 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Check,
+  Cloud,
   Database,
   Download,
+  Edit3,
   Film,
   Heart,
   Key,
+  KeyRound,
   LogIn,
   LogOut,
-  Mail,
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Star,
   Trash2,
   Tv,
   Upload,
   User as UserIcon,
 } from 'lucide-react';
+import { UserAvatar } from '../components/UserAvatar';
 import {
   getStoredApiKeys,
   hasSupabaseConfig,
   saveStoredApiKeys,
 } from '../config/api';
+import { AVATAR_PRESETS } from '../config/avatars';
 import { WATCH_STATUS_META, WATCH_STATUS_ORDER } from '../config/genres';
 import { clearRatingsCache } from '../services/ratings';
-import { getSupabaseClient } from '../services/supabase';
+import {
+  getAuthRedirectUrl,
+  getSupabaseClient,
+  translateAuthError,
+} from '../services/supabase';
 import { getPosterUrl } from '../services/tmdb';
 import { useUserStore } from '../store/useUserStore';
 import type { CustomApiKeys, WatchStatus } from '../types/media';
@@ -43,6 +52,8 @@ export function ProfilePage() {
   const isSyncing = useUserStore((s) => s.isSyncing);
   const syncWithCloud = useUserStore((s) => s.syncWithCloud);
   const signOutCloud = useUserStore((s) => s.signOutCloud);
+  const updateProfile = useUserStore((s) => s.updateProfile);
+  const openAuthModal = useUserStore((s) => s.openAuthModal);
   const removeEntry = useUserStore((s) => s.removeEntry);
   const setMediaStatus = useUserStore((s) => s.setMediaStatus);
   const exportLibraryJson = useUserStore((s) => s.exportLibraryJson);
@@ -53,13 +64,14 @@ export function ProfilePage() {
   const [listSearch, setListSearch] = useState('');
   const [listSort, setListSort] = useState<'updated' | 'added' | 'rating' | 'title'>('updated');
 
-  // Auth form state
-  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'magic'>('signin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authMessage, setAuthMessage] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
+  // Profile editor state
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [draftName, setDraftName] = useState(user?.displayName ?? '');
+  const [draftAvatarId, setDraftAvatarId] = useState(user?.avatarId ?? 'clapper');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileToast, setProfileToast] = useState<string | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
 
   // Settings form state
   const [apiKeys, setApiKeys] = useState<CustomApiKeys>(() => getStoredApiKeys());
@@ -74,6 +86,15 @@ export function ProfilePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
+  useEffect(() => {
+    if (user) {
+      setDraftName(user.displayName);
+      setDraftAvatarId(user.avatarId);
+    } else {
+      setIsEditingProfile(false);
+    }
+  }, [user]);
+
   const handleTabSelect = (tab: ProfileTab) => {
     setActiveTab(tab);
     setSearchParams(tab === 'watching' ? {} : { tab }, { replace: true });
@@ -81,7 +102,6 @@ export function ProfilePage() {
 
   const allEntries = useMemo(() => Object.values(entries), [entries]);
 
-  // Statistics
   const stats = useMemo(() => {
     const completedMovies = allEntries.filter(
       (e) => e.status === 'completed' && e.mediaType === 'movie'
@@ -151,45 +171,46 @@ export function ProfilePage() {
     });
   }, [allEntries, activeTab, listSearch, listSort]);
 
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleQuickGoogleSignIn = async () => {
     const client = getSupabaseClient();
-    if (!client) return;
-
-    setAuthLoading(true);
-    setAuthError(null);
-    setAuthMessage(null);
-
+    if (!client) {
+      openAuthModal('signin');
+      return;
+    }
+    setGoogleBusy(true);
+    setGoogleError(null);
     try {
-      if (authMode === 'magic') {
-        const { error } = await client.auth.signInWithOtp({
-          email: email.trim(),
-          options: { emailRedirectTo: window.location.origin + window.location.pathname },
-        });
-        if (error) throw error;
-        setAuthMessage('Ссылка для входа (Magic Link) отправлена на ваш Email.');
-      } else if (authMode === 'signup') {
-        const { error } = await client.auth.signUp({
-          email: email.trim(),
-          password,
-        });
-        if (error) throw error;
-        setAuthMessage('Аккаунт создан! Проверьте почту для подтверждения (если включено).');
-      } else {
-        const { data, error } = await client.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (error) throw error;
-        if (data.user) {
-          await syncWithCloud(data.user.id);
-        }
-        setAuthMessage('Вход выполнен, списки синхронизированы.');
-      }
+      const { error } = await client.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: getAuthRedirectUrl() },
+      });
+      if (error) throw error;
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Ошибка авторизации.');
+      setGoogleError(
+        translateAuthError(err instanceof Error ? err.message : 'Ошибка входа через Google.')
+      );
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setSavingProfile(true);
+    setProfileToast(null);
+    try {
+      const trimmedName = draftName.trim() || user.email.split('@')[0] || 'Киноман';
+      await updateProfile({
+        displayName: trimmedName,
+        avatarId: draftAvatarId,
+      });
+      setIsEditingProfile(false);
+      setProfileToast('Профиль обновлён и синхронизирован.');
+      window.setTimeout(() => setProfileToast(null), 2600);
+    } catch {
+      setProfileToast('Не удалось сохранить в облако. Проверьте, что выполнен supabase/schema.sql.');
     } finally {
-      setAuthLoading(false);
+      setSavingProfile(false);
     }
   };
 
@@ -239,20 +260,78 @@ export function ProfilePage() {
 
   return (
     <div className="space-y-6 px-4 py-5 sm:px-6 lg:px-8">
-      {/* Header + Stats */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#141821] text-[#E53935]">
-            <UserIcon className="h-7 w-7" />
+      {/* Guest Sign-In Banner */}
+      {!user && (
+        <div className="rounded-2xl border border-white/10 bg-gradient-to-br from-[#191F2E] via-[#141821] to-[#11151E] p-4 sm:p-5">
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#E53935]/15 text-[#E53935]">
+                <Cloud className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-extrabold text-white sm:text-lg">
+                  Синхронизируйте списки между ПК и смартфоном
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-400 sm:text-sm">
+                  {supabaseConfigured
+                    ? 'Войдите через Google или Email, чтобы сохранить закладки, оценки и историю серий в облаке. Ваши текущие локальные списки автоматически объединятся с аккаунтом.'
+                    : 'Сейчас вы в гостевом режиме (данные хранятся в этом браузере). Подключите Supabase в GitHub Secrets или используйте экспорт в JSON для переноса на телефон.'}
+                </p>
+              </div>
+            </div>
+
+            {supabaseConfigured && (
+              <div className="flex flex-col gap-2 xs:flex-row sm:shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('signin')}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#E53935] px-4 text-sm font-bold text-white shadow-md shadow-[#E53935]/20 transition-colors hover:bg-[#F44336]"
+                >
+                  <LogIn className="h-4 w-4" />
+                  <span>Войти / Регистрация</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQuickGoogleSignIn}
+                  disabled={googleBusy}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white px-4 text-sm font-bold text-zinc-900 transition-colors hover:bg-zinc-100 disabled:opacity-60"
+                >
+                  <span>{googleBusy ? 'Загрузка...' : 'Войти через Google'}</span>
+                </button>
+              </div>
+            )}
           </div>
-          <div>
-            <h1 className="font-display text-2xl font-extrabold text-white sm:text-3xl">
-              {user ? user.email.split('@')[0] : 'Личный кабинет'}
+          {googleError && (
+            <p className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              {googleError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Profile Header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center gap-3.5 min-w-0">
+          {user ? (
+            <UserAvatar
+              avatarId={user.avatarId}
+              avatarUrl={user.avatarUrl}
+              displayName={user.displayName}
+              size="lg"
+            />
+          ) : (
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-[#141821] text-[#E53935]">
+              <UserIcon className="h-7 w-7" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-2xl font-extrabold text-white sm:text-3xl">
+              {user ? user.displayName : 'Гостевой профиль'}
             </h1>
-            <p className="text-xs text-zinc-400 sm:text-sm">
+            <p className="truncate text-xs text-zinc-400 sm:text-sm">
               {user
-                ? `Облачная синхронизация Supabase (${user.email})`
-                : 'Гостевой режим · данные сохраняются локально в браузере'}
+                ? `${user.email} · облачная синхронизация активна`
+                : 'Локальный режим · данные сохраняются в браузере'}
             </p>
           </div>
         </div>
@@ -262,17 +341,29 @@ export function ProfilePage() {
             <>
               <button
                 type="button"
+                onClick={() => setIsEditingProfile((prev) => !prev)}
+                className={`inline-flex h-11 items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
+                  isEditingProfile
+                    ? 'border-[#E53935] bg-[#E53935]/15 text-white'
+                    : 'border-white/10 bg-[#141821] text-zinc-200 hover:border-white/20'
+                }`}
+              >
+                <Edit3 className="h-4 w-4" />
+                <span>Редактировать</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => void syncWithCloud(user.id)}
                 disabled={isSyncing}
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#141821] px-4 text-xs font-semibold text-zinc-200 hover:border-white/20"
+                className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#141821] px-3.5 text-xs font-semibold text-zinc-200 hover:border-white/20"
               >
                 <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>Синхронизировать</span>
+                <span className="hidden xs:inline">Синхронизировать</span>
               </button>
               <button
                 type="button"
                 onClick={() => void signOutCloud()}
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-500/20"
+                className="inline-flex h-11 items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20"
               >
                 <LogOut className="h-4 w-4" />
                 <span>Выйти</span>
@@ -282,7 +373,7 @@ export function ProfilePage() {
           <button
             type="button"
             onClick={() => handleTabSelect('settings')}
-            className={`inline-flex h-11 items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition-colors ${
+            className={`inline-flex h-11 items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
               activeTab === 'settings'
                 ? 'border-[#E53935] bg-[#E53935] text-white'
                 : 'border-white/10 bg-[#141821] text-zinc-200 hover:border-white/20'
@@ -294,12 +385,128 @@ export function ProfilePage() {
         </div>
       </div>
 
+      {profileToast && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-200">
+          {profileToast}
+        </div>
+      )}
+
+      {/* Inline Profile Editor (Nickname + 8 Cinema Avatar Presets / Google Photo) */}
+      {user && isEditingProfile && (
+        <form
+          onSubmit={handleSaveProfile}
+          className="cinema-surface space-y-5 rounded-2xl p-4 sm:p-5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-bold text-white">
+                Настройка профиля
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Выберите отображаемое имя и аватарку — изменения синхронизируются на всех устройствах
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+            <div className="md:col-span-5">
+              <label
+                htmlFor="profile-display-name"
+                className="mb-1.5 block text-xs font-semibold text-zinc-300"
+              >
+                Никнейм
+              </label>
+              <input
+                id="profile-display-name"
+                type="text"
+                required
+                maxLength={32}
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder="Ваш никнейм"
+                className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3.5 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
+              />
+            </div>
+
+            <div className="md:col-span-7">
+              <p className="mb-2 text-xs font-semibold text-zinc-300">Аватарка</p>
+              <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">
+                {user.avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftAvatarId('google')}
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors ${
+                      draftAvatarId === 'google'
+                        ? 'border-[#E53935] bg-[#E53935]/15'
+                        : 'border-white/10 bg-[#0B0D12] hover:border-white/25'
+                    }`}
+                  >
+                    <UserAvatar
+                      avatarId="google"
+                      avatarUrl={user.avatarUrl}
+                      displayName={draftName}
+                      size="sm"
+                    />
+                    <span className="truncate text-[10px] font-medium text-zinc-300">
+                      Google
+                    </span>
+                  </button>
+                )}
+
+                {AVATAR_PRESETS.map((preset) => {
+                  const selected = draftAvatarId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setDraftAvatarId(preset.id)}
+                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors ${
+                        selected
+                          ? 'border-[#E53935] bg-[#E53935]/15'
+                          : 'border-white/10 bg-[#0B0D12] hover:border-white/25'
+                      }`}
+                    >
+                      <UserAvatar avatarId={preset.id} size="sm" />
+                      <span className="w-full truncate text-center text-[10px] font-medium text-zinc-300">
+                        {preset.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#E53935] px-5 text-sm font-bold text-white hover:bg-[#F44336] disabled:opacity-60"
+            >
+              <Check className="h-4 w-4" />
+              <span>{savingProfile ? 'Сохранение...' : 'Сохранить профиль'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftName(user.displayName);
+                setDraftAvatarId(user.avatarId);
+                setIsEditingProfile(false);
+              }}
+              className="h-11 rounded-xl border border-white/10 bg-[#0B0D12] px-4 text-xs font-semibold text-zinc-300 hover:border-white/25 hover:text-white"
+            >
+              Отмена
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Stats Summary Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="cinema-surface rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <Film className="h-4 w-4 text-emerald-400" />
-            <span>Просмотрено фильмов</span>
+            <Film className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="truncate">Просмотрено фильмов</span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-white">
             {stats.completedMovies}
@@ -307,8 +514,8 @@ export function ProfilePage() {
         </div>
         <div className="cinema-surface rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <Tv className="h-4 w-4 text-sky-400" />
-            <span>Просмотрено сериалов</span>
+            <Tv className="h-4 w-4 shrink-0 text-sky-400" />
+            <span className="truncate">Просмотрено сериалов</span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-white">
             {stats.completedSeries}
@@ -316,8 +523,8 @@ export function ProfilePage() {
         </div>
         <div className="cinema-surface rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <Heart className="h-4 w-4 text-rose-400" />
-            <span>В избранном</span>
+            <Heart className="h-4 w-4 shrink-0 text-rose-400" />
+            <span className="truncate">В избранном</span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-white">
             {stats.favoritesCount}
@@ -325,8 +532,8 @@ export function ProfilePage() {
         </div>
         <div className="cinema-surface rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <Star className="h-4 w-4 text-[#F5C518]" />
-            <span>Средняя оценка</span>
+            <Star className="h-4 w-4 shrink-0 text-[#F5C518]" />
+            <span className="truncate">Средняя оценка</span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-white">
             {stats.avgRating}
@@ -335,7 +542,7 @@ export function ProfilePage() {
       </div>
 
       {/* Tabs Strip */}
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div className="carousel-scroll flex gap-2 overflow-x-auto pb-1">
         {(
           [
             { id: 'watching', label: 'Смотрю', count: tabCounts.watching },
@@ -378,7 +585,7 @@ export function ProfilePage() {
       {activeTab === 'settings' ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Custom API Keys */}
-          <form onSubmit={handleSaveApiKeys} className="cinema-surface rounded-2xl p-5 space-y-4">
+          <form onSubmit={handleSaveApiKeys} className="cinema-surface space-y-4 rounded-2xl p-5">
             <div className="flex items-center gap-2.5">
               <Key className="h-5 w-5 text-[#E53935]" />
               <div>
@@ -452,7 +659,7 @@ export function ProfilePage() {
             </div>
           </form>
 
-          {/* Backup JSON + Supabase Cloud Sync */}
+          {/* Backup JSON + Cloud Account Status */}
           <div className="space-y-6">
             {/* JSON Export / Import */}
             <div className="cinema-surface rounded-2xl p-5">
@@ -502,16 +709,16 @@ export function ProfilePage() {
               )}
             </div>
 
-            {/* Supabase Auth Card */}
+            {/* Supabase Account Security & Sync Card */}
             <div className="cinema-surface rounded-2xl p-5">
               <div className="flex items-center gap-2.5">
-                <LogIn className="h-5 w-5 text-amber-400" />
+                <ShieldCheck className="h-5 w-5 text-emerald-400" />
                 <div>
                   <h2 className="font-display text-lg font-bold text-white">
-                    Облачный аккаунт (Supabase)
+                    Облачный аккаунт и безопасность
                   </h2>
                   <p className="text-xs text-zinc-400">
-                    Автоматическая синхронизация списков между ПК и смартфоном
+                    Supabase Auth (Email, Magic Link, Google OAuth)
                   </p>
                 </div>
               </div>
@@ -521,82 +728,54 @@ export function ProfilePage() {
                   Supabase не подключён в переменных окружения (
                   <code className="text-zinc-200">VITE_SUPABASE_URL</code> и{' '}
                   <code className="text-zinc-200">VITE_SUPABASE_ANON_KEY</code>). Приложение
-                  полностью работает в гостевом офлайн-режиме с сохранением в{' '}
+                  работает в гостевом режиме с сохранением в{' '}
                   <code className="text-zinc-200">localStorage</code> и экспортом в JSON.
                 </div>
               ) : user ? (
-                <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-200">
-                  Вы вошли как <span className="font-bold">{user.email}</span>. Все изменения
-                  списков синхронизируются автоматически.
+                <div className="mt-4 space-y-3">
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs leading-relaxed text-emerald-200">
+                    Вы вошли как <span className="font-bold">{user.displayName}</span> (
+                    {user.email}). Все списки и оценки автоматически синхронизируются с облаком. При
+                    выходе локальный кэш этого браузера очищается ради приватности.
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('reset_password')}
+                      className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#0B0D12] px-4 text-xs font-semibold text-zinc-200 hover:border-white/25 hover:text-white"
+                    >
+                      <KeyRound className="h-4 w-4 text-amber-400" />
+                      <span>Сменить пароль</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void signOutCloud()}
+                      className="inline-flex h-11 items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-500/20"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Выйти из аккаунта</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
-                  <div className="flex gap-1.5">
-                    {(
-                      [
-                        { id: 'signin', label: 'Вход' },
-                        { id: 'signup', label: 'Регистрация' },
-                        { id: 'magic', label: 'Magic Link' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setAuthMode(m.id)}
-                        className={`h-9 flex-1 rounded-lg border text-xs font-semibold ${
-                          authMode === m.id
-                            ? 'border-[#E53935] bg-[#E53935]/20 text-white'
-                            : 'border-white/10 bg-[#0B0D12] text-zinc-400'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Email"
-                    className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
-                  />
-
-                  {authMode !== 'magic' && (
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Пароль (минимум 6 символов)"
-                      className="h-11 w-full rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-sm text-white placeholder-zinc-500 focus:border-[#E53935] focus:outline-none"
-                    />
-                  )}
-
-                  {authError && (
-                    <p className="text-xs text-rose-400">{authError}</p>
-                  )}
-                  {authMessage && (
-                    <p className="text-xs text-emerald-300">{authMessage}</p>
-                  )}
-
+                <div className="mt-4 flex flex-wrap gap-2.5">
                   <button
-                    type="submit"
-                    disabled={authLoading}
-                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E53935] text-sm font-bold text-white hover:bg-[#F44336] disabled:opacity-60"
+                    type="button"
+                    onClick={() => openAuthModal('signin')}
+                    className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#E53935] px-4 text-sm font-bold text-white hover:bg-[#F44336]"
                   >
-                    <Mail className="h-4 w-4" />
-                    <span>
-                      {authMode === 'magic'
-                        ? 'Отправить Magic Link'
-                        : authMode === 'signup'
-                        ? 'Создать аккаунт'
-                        : 'Войти'}
-                    </span>
+                    <LogIn className="h-4 w-4" />
+                    <span>Войти / Регистрация</span>
                   </button>
-                </form>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('forgot')}
+                    className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#0B0D12] px-4 text-xs font-semibold text-zinc-300 hover:border-white/25 hover:text-white"
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    <span>Восстановить пароль</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -632,7 +811,7 @@ export function ProfilePage() {
           </div>
 
           {filteredEntries.length === 0 ? (
-            <div className="cinema-surface rounded-2xl py-14 text-center">
+            <div className="cinema-surface rounded-2xl px-4 py-14 text-center">
               <p className="font-display text-lg font-bold text-white">
                 В этом списке пока пусто
               </p>
@@ -678,7 +857,7 @@ export function ProfilePage() {
                         <div className="flex items-start justify-between gap-2">
                           <Link
                             to={`/watch/${item.mediaType}/${item.id}`}
-                            className="font-display text-sm font-bold text-white hover:text-[#E53935] line-clamp-1 sm:text-base"
+                            className="line-clamp-1 font-display text-sm font-bold text-white hover:text-[#E53935] sm:text-base"
                           >
                             {item.title}
                           </Link>
@@ -715,7 +894,7 @@ export function ProfilePage() {
                               (e.target.value as WatchStatus) || null
                             )
                           }
-                          className="h-9 rounded-lg border border-white/10 bg-[#0B0D12] px-2.5 text-xs font-medium text-zinc-200 focus:border-[#E53935] focus:outline-none"
+                          className="h-10 rounded-lg border border-white/10 bg-[#0B0D12] px-2.5 text-xs font-medium text-zinc-200 focus:border-[#E53935] focus:outline-none"
                         >
                           <option value="">Без статуса</option>
                           {WATCH_STATUS_ORDER.map((st) => (
@@ -729,7 +908,7 @@ export function ProfilePage() {
                           type="button"
                           onClick={() => removeEntry(item.mediaType, item.id)}
                           aria-label={`Удалить ${item.title} из списков`}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-[#0B0D12] text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300"
+                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-[#0B0D12] text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>

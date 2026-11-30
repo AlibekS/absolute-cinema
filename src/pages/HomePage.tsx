@@ -19,6 +19,7 @@ import type { MediaItem } from '../types/media';
 
 export function HomePage() {
   const entries = useUserStore((s) => s.entries);
+  const setMediaStatus = useUserStore((s) => s.setMediaStatus);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['home-page'],
@@ -40,7 +41,22 @@ export function HomePage() {
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     return watching.map(
-      (e): { media: MediaItem; progressLabel: string; voiceoverLabel?: string } => ({
+      (
+        e
+      ): {
+        media: MediaItem;
+        progressLabel: string;
+        voiceoverLabel?: string;
+        linkTo: string;
+        entryPayload: {
+          id: number;
+          mediaType: MediaItem['mediaType'];
+          title: string;
+          originalTitle: string;
+          posterPath: string | null;
+          releaseYear: string;
+        };
+      } => ({
         media: {
           id: e.id,
           mediaType: e.mediaType,
@@ -58,8 +74,17 @@ export function HomePage() {
           kpRating: e.kpRating,
         },
         progressLabel:
-          e.mediaType === 'tv' ? `S${e.season} · E${e.episode}` : 'Продолжить',
+          e.mediaType === 'tv' ? `Сезон ${e.season} · Серия ${e.episode}` : 'Смотрю',
         voiceoverLabel: e.voiceover || undefined,
+        linkTo: `/watch/${e.mediaType}/${e.id}?resume=1`,
+        entryPayload: {
+          id: e.id,
+          mediaType: e.mediaType,
+          title: e.title,
+          originalTitle: e.originalTitle,
+          posterPath: e.posterPath,
+          releaseYear: e.releaseYear,
+        },
       })
     );
   }, [entries]);
@@ -118,7 +143,15 @@ export function HomePage() {
   const progressMap = new Map(
     continueWatchingItems.map((item) => [
       makeMediaKey(item.media.mediaType, item.media.id),
-      { progressLabel: item.progressLabel, voiceoverLabel: item.voiceoverLabel },
+      {
+        progressLabel: item.progressLabel,
+        voiceoverLabel: item.voiceoverLabel,
+        linkTo: item.linkTo,
+        watchingActions: {
+          onComplete: () => setMediaStatus(item.entryPayload, 'completed'),
+          onRemove: () => setMediaStatus(item.entryPayload, null),
+        },
+      },
     ])
   );
 

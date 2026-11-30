@@ -2,7 +2,7 @@ import { useRef, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { MediaItem } from '../types/media';
-import { MediaCard } from './MediaCard';
+import { MediaCard, type MediaCardWatchingActions } from './MediaCard';
 
 interface MediaCarouselProps {
   title: string;
@@ -13,6 +13,8 @@ interface MediaCarouselProps {
   getCardExtras?: (item: MediaItem) => {
     progressLabel?: string;
     voiceoverLabel?: string;
+    linkTo?: string;
+    watchingActions?: MediaCardWatchingActions;
   };
 }
 
@@ -97,6 +99,8 @@ export function MediaCarousel({
                 item={item}
                 progressLabel={extras?.progressLabel}
                 voiceoverLabel={extras?.voiceoverLabel}
+                linkTo={extras?.linkTo}
+                watchingActions={extras?.watchingActions}
                 className="h-full"
               />
             </div>

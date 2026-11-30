@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Bookmark,
@@ -38,13 +38,16 @@ import { formatReleaseDateRu, isUnreleasedMedia } from '../utils/release';
 
 export function WatchPage() {
   const { type, id } = useParams<{ type: string; id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const mediaType: MediaType = type === 'tv' ? 'tv' : 'movie';
   const numericId = Number(id);
+  const shouldResumeScroll = searchParams.get('resume') === '1';
 
   const [activeTrailer, setActiveTrailer] = useState<VideoTrailer | null>(null);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const resumeScrolledKeyRef = useRef<string | null>(null);
 
   const entry = useUserStore((s) => s.entries[makeMediaKey(mediaType, numericId)]);
   const setMediaStatus = useUserStore((s) => s.setMediaStatus);
@@ -52,9 +55,11 @@ export function WatchPage() {
   const setPersonalRating = useUserStore((s) => s.setPersonalRating);
 
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (!shouldResumeScroll) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
     setStatusMenuOpen(false);
-  }, [mediaType, numericId]);
+  }, [mediaType, numericId, shouldResumeScroll]);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['media-details', mediaType, numericId],
@@ -87,6 +92,21 @@ export function WatchPage() {
       document.title = 'Absolute Cinema — Фильмы, сериалы и аниме онлайн';
     };
   }, [details?.title, details?.releaseYear]);
+
+  useEffect(() => {
+    const key = `${mediaType}:${numericId}`;
+    if (!shouldResumeScroll) {
+      resumeScrolledKeyRef.current = null;
+      return;
+    }
+    if (!details || resumeScrolledKeyRef.current === key) return;
+    resumeScrolledKeyRef.current = key;
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById('video-player-section')
+        ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+  }, [shouldResumeScroll, details, mediaType, numericId]);
 
   if (isLoading) {
     return (
@@ -312,7 +332,15 @@ export function WatchPage() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E53935] px-5 text-sm font-bold text-white shadow-lg shadow-[#E53935]/20 transition-colors hover:bg-[#F44336]"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    <span>{isUnreleased ? 'Смотреть трейлер' : 'Смотреть'}</span>
+                    <span>
+                      {isUnreleased
+                        ? 'Смотреть трейлер'
+                        : entry?.status === 'watching'
+                          ? details.mediaType === 'tv'
+                            ? `Продолжить · С${entry.season} Э${entry.episode}`
+                            : 'Продолжить'
+                          : 'Смотреть'}
+                    </span>
                   </a>
 
                   {/* Status Dropdown */}

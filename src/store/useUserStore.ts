@@ -83,6 +83,10 @@ interface UserStoreState {
     media: UpsertMediaPayload,
     progress: { season?: number; episode?: number; voiceover?: string; markWatching?: boolean }
   ) => void;
+  markAutoWatching: (
+    media: UpsertMediaPayload,
+    progress?: { season?: number; episode?: number; voiceover?: string }
+  ) => { promoted: boolean; previousStatus: WatchStatus | null };
   removeEntry: (mediaType: MediaType, id: number) => void;
 
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
@@ -94,6 +98,14 @@ interface UserStoreState {
 }
 
 const MAX_LIBRARY_ENTRIES = 1500;
+
+/** Statuses that auto-promote into 'watching' when playback or episode tracking starts. */
+const AUTO_WATCH_ELIGIBLE_STATUSES = new Set<WatchStatus | null>([
+  null,
+  'watchlist',
+  'on_hold',
+  'dropped',
+]);
 
 function buildBaseEntry(
   existing: UserMediaEntry | undefined,
@@ -441,20 +453,67 @@ export const useUserStore = create<UserStoreState>()(
           const existing = get().entries[makeMediaKey(media.mediaType, media.id)];
           const next = buildBaseEntry(existing, media);
 
-          if (typeof progress.season === 'number') {
-            next.season = Math.min(MEDIA_ENTRY_LIMITS.seasonMax, Math.max(1, progress.season));
+          if (typeof progress.season === 'number' && Number.isFinite(progress.season)) {
+            next.season = Math.min(
+              MEDIA_ENTRY_LIMITS.seasonMax,
+              Math.max(1, Math.floor(progress.season))
+            );
           }
-          if (typeof progress.episode === 'number') {
-            next.episode = Math.min(MEDIA_ENTRY_LIMITS.episodeMax, Math.max(1, progress.episode));
+          if (typeof progress.episode === 'number' && Number.isFinite(progress.episode)) {
+            next.episode = Math.min(
+              MEDIA_ENTRY_LIMITS.episodeMax,
+              Math.max(1, Math.floor(progress.episode))
+            );
           }
           if (typeof progress.voiceover === 'string') {
             next.voiceover = progress.voiceover.slice(0, MEDIA_ENTRY_LIMITS.voiceoverMax);
           }
-          if (progress.markWatching && !next.status) {
+          if (progress.markWatching && AUTO_WATCH_ELIGIBLE_STATUSES.has(next.status)) {
             next.status = 'watching';
           }
 
           commitEntry(next);
+        },
+
+        markAutoWatching: (media, progress) => {
+          const key = makeMediaKey(media.mediaType, media.id);
+          const existing = get().entries[key];
+          const previousStatus: WatchStatus | null = existing?.status ?? null;
+
+          // Never override 'completed' during automatic playback detection
+          if (previousStatus === 'completed') {
+            return { promoted: false, previousStatus };
+          }
+
+          const next = buildBaseEntry(existing, media);
+          if (typeof progress?.season === 'number' && Number.isFinite(progress.season)) {
+            next.season = Math.min(
+              MEDIA_ENTRY_LIMITS.seasonMax,
+              Math.max(1, Math.floor(progress.season))
+            );
+          }
+          if (typeof progress?.episode === 'number' && Number.isFinite(progress.episode)) {
+            next.episode = Math.min(
+              MEDIA_ENTRY_LIMITS.episodeMax,
+              Math.max(1, Math.floor(progress.episode))
+            );
+          }
+          if (typeof progress?.voiceover === 'string' && progress.voiceover.trim()) {
+            next.voiceover = progress.voiceover.trim().slice(0, MEDIA_ENTRY_LIMITS.voiceoverMax);
+          }
+
+          const shouldPromote = AUTO_WATCH_ELIGIBLE_STATUSES.has(previousStatus);
+          if (shouldPromote) {
+            next.status = 'watching';
+          }
+
+          commitEntry(next);
+
+          const committed = get().entries[key]?.status === 'watching';
+          return {
+            promoted: shouldPromote && committed,
+            previousStatus,
+          };
         },
 
         removeEntry: (mediaType, id) => {

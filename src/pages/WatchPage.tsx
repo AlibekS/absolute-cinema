@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -11,15 +11,16 @@ import {
   Heart,
   Layers,
   Play,
-  Star,
   User as UserIcon,
 } from 'lucide-react';
 import { DemoModeBanner } from '../components/DemoModeBanner';
 import { MediaCarousel } from '../components/MediaCarousel';
 import { TrailerModal } from '../components/TrailerModal';
 import { VideoPlayer } from '../components/VideoPlayer';
+import { WatchOrderSection } from '../components/WatchOrderSection';
 import { WATCH_STATUS_META, WATCH_STATUS_ORDER } from '../config/genres';
 import { useExternalRatings } from '../hooks/useExternalRatings';
+import { useFranchiseWatchOrder } from '../hooks/useFranchiseWatchOrder';
 import {
   fetchMediaDetails,
   getBackdropUrl,
@@ -36,18 +37,30 @@ import {
 } from '../utils/rating';
 import { formatReleaseDateRu, isUnreleasedMedia } from '../utils/release';
 
+function parsePositiveSeason(raw: string | null): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) return null;
+  return parsed;
+}
+
 export function WatchPage() {
   const { type, id } = useParams<{ type: string; id: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const mediaType: MediaType = type === 'tv' ? 'tv' : 'movie';
   const numericId = Number(id);
   const shouldResumeScroll = searchParams.get('resume') === '1';
+  const urlSeasonParam = mediaType === 'tv' ? parsePositiveSeason(searchParams.get('season')) : null;
 
   const [activeTrailer, setActiveTrailer] = useState<VideoTrailer | null>(null);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [requestedSeason, setRequestedSeason] = useState<{ season: number; nonce: number } | null>(
+    () => (urlSeasonParam !== null ? { season: urlSeasonParam, nonce: 1 } : null)
+  );
   const resumeScrolledKeyRef = useRef<string | null>(null);
+  const seasonNonceRef = useRef(1);
 
   const entry = useUserStore((s) => s.entries[makeMediaKey(mediaType, numericId)]);
   const setMediaStatus = useUserStore((s) => s.setMediaStatus);
@@ -60,6 +73,31 @@ export function WatchPage() {
     }
     setStatusMenuOpen(false);
   }, [mediaType, numericId, shouldResumeScroll]);
+
+  useEffect(() => {
+    if (urlSeasonParam !== null) {
+      seasonNonceRef.current += 1;
+      setRequestedSeason({ season: urlSeasonParam, nonce: seasonNonceRef.current });
+    } else {
+      setRequestedSeason(null);
+    }
+  }, [mediaType, numericId, urlSeasonParam]);
+
+  const handleSelectSeason = useCallback(
+    (seasonNumber: number) => {
+      seasonNonceRef.current += 1;
+      setRequestedSeason({ season: seasonNumber, nonce: seasonNonceRef.current });
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('season', String(seasonNumber));
+      setSearchParams(nextParams, { replace: true });
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById('video-player-section')
+          ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      });
+    },
+    [searchParams, setSearchParams]
+  );
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['media-details', mediaType, numericId],
@@ -82,6 +120,12 @@ export function WatchPage() {
     fallbackKpRating: details?.kpRating,
     fallbackKpId: details?.kpId,
     enabled: Boolean(details),
+  });
+
+  const { data: franchiseOrder } = useFranchiseWatchOrder({
+    details,
+    kpId: extRatings?.kpId ?? details?.kpId ?? null,
+    isKpLoading: isExtRatingsLoading,
   });
 
   useEffect(() => {
@@ -167,16 +211,18 @@ export function WatchPage() {
       <DemoModeBanner />
 
       {/* Backdrop Header + Metadata */}
-      <section className="relative overflow-hidden border-b border-white/[0.06] bg-[#0D1017]">
-        {backdropUrl && (
-          <img
-            src={backdropUrl}
-            alt=""
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top opacity-25 blur-[2px]"
-          />
-        )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0D12] via-[#0B0D12]/80 to-[#0B0D12]/50" />
+      <section className="relative border-b border-white/[0.06] bg-[#0D1017]">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {backdropUrl && (
+            <img
+              src={backdropUrl}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full object-cover object-top opacity-25 blur-[2px]"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0D12] via-[#0B0D12]/80 to-[#0B0D12]/50" />
+        </div>
 
         <div className="relative mx-auto max-w-[1440px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <div className="flex flex-col gap-6 md:flex-row md:gap-8">
@@ -492,6 +538,15 @@ export function WatchPage() {
                     <span className="font-semibold text-zinc-200">{details.director}</span>
                   </p>
                 )}
+
+                {/* Franchise Watch Order Accordion */}
+                <WatchOrderSection
+                  franchise={franchiseOrder}
+                  currentMediaType={details.mediaType}
+                  currentId={details.id}
+                  activeSeason={requestedSeason?.season ?? entry?.season ?? 1}
+                  onSelectSeason={details.mediaType === 'tv' ? handleSelectSeason : undefined}
+                />
               </div>
             </div>
           </div>
@@ -557,23 +612,9 @@ export function WatchPage() {
           isKpLoading={isExtRatingsLoading}
           imdbRating={imdbScore}
           kpRating={kpScore}
+          requestedSeason={requestedSeason}
         />
       </div>
-
-      {/* Franchise / Collection */}
-      {details.collection && details.collection.parts.length > 1 && (
-        <MediaCarousel
-          title={`Франшиза: ${details.collection.name}`}
-          subtitle="Связанные фильмы в хронологическом порядке"
-          items={details.collection.parts}
-          icon={<Star className="h-5 w-5 text-[#F5C518]" />}
-          getCardExtras={(part) =>
-            part.id === details.id
-              ? { progressLabel: 'Сейчас открыто' }
-              : {}
-          }
-        />
-      )}
 
       {/* Similar / Recommended */}
       {relatedItems.length > 0 && (

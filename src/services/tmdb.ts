@@ -720,8 +720,30 @@ interface TmdbDetailResponse extends TmdbRawItem {
     poster_path: string | null;
     backdrop_path: string | null;
   } | null;
+  alternative_titles?: {
+    titles?: { iso_3166_1: string; title: string; type?: string }[];
+    results?: { iso_3166_1: string; title: string; type?: string }[];
+  };
   similar?: TmdbPagedResponse;
   recommendations?: TmdbPagedResponse;
+}
+
+function extractEnglishTitle(
+  ruData: TmdbDetailResponse,
+  enData: TmdbDetailResponse | null,
+  base: MediaItem
+): string | undefined {
+  const fromEn = enData?.title?.trim() || enData?.name?.trim();
+  if (fromEn) return fromEn;
+  if (base.originalLanguage === 'en' && base.originalTitle.trim()) {
+    return base.originalTitle.trim();
+  }
+  const altList = ruData.alternative_titles?.titles ?? ruData.alternative_titles?.results ?? [];
+  const us = altList.find((item) => item.iso_3166_1 === 'US' && item.title?.trim());
+  if (us?.title) return us.title.trim();
+  const gb = altList.find((item) => item.iso_3166_1 === 'GB' && item.title?.trim());
+  if (gb?.title) return gb.title.trim();
+  return undefined;
 }
 
 function extractCertification(raw: TmdbDetailResponse, mediaType: MediaType): string | null {
@@ -740,6 +762,40 @@ function extractCertification(raw: TmdbDetailResponse, mediaType: MediaType): st
   return null;
 }
 
+export async function searchTmdbMultiCandidates(query: string): Promise<MediaItem[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const { tmdbApiKey } = getEffectiveApiKeys();
+  if (!tmdbApiKey) return [];
+
+  const res = await tmdbFetch<TmdbPagedResponse<TmdbRawItem>>('/search/multi', {
+    query: trimmed,
+    page: 1,
+    include_adult: false,
+  });
+
+  return (res.results ?? [])
+    .filter((item) => item.media_type === 'movie' || item.media_type === 'tv')
+    .map((item) => normalizeMediaItem(item));
+}
+
+export async function fetchTvSeasonsSummary(tvId: number): Promise<SeasonSummary[]> {
+  const { tmdbApiKey } = getEffectiveApiKeys();
+  if (!tmdbApiKey || !Number.isFinite(tvId) || tvId <= 0) return [];
+
+  const data = await tmdbFetch<TmdbDetailResponse>(`/tv/${tvId}`);
+  return (data.seasons ?? [])
+    .filter((s) => s.season_number > 0)
+    .map((s) => ({
+      id: s.id,
+      seasonNumber: s.season_number,
+      name: s.name,
+      episodeCount: s.episode_count,
+      airDate: s.air_date,
+      posterPath: s.poster_path,
+    }));
+}
+
 export async function fetchMediaDetails(
   mediaType: MediaType,
   id: number
@@ -754,8 +810,8 @@ export async function fetchMediaDetails(
 
   const append =
     mediaType === 'movie'
-      ? 'external_ids,credits,videos,recommendations,similar,release_dates'
-      : 'external_ids,credits,videos,recommendations,similar,content_ratings';
+      ? 'external_ids,credits,videos,recommendations,similar,release_dates,alternative_titles'
+      : 'external_ids,credits,videos,recommendations,similar,content_ratings,alternative_titles';
 
   const ruData = await tmdbFetch<TmdbDetailResponse>(`/${mediaType}/${id}`, {
     append_to_response: append,
@@ -777,6 +833,7 @@ export async function fetchMediaDetails(
   }
 
   const base = normalizeMediaItem(ruData, mediaType);
+  const englishTitle = extractEnglishTitle(ruData, enData, base);
   const overview = ruData.overview || enData?.overview || '';
   const tagline = ruData.tagline || enData?.tagline || '';
 
@@ -860,6 +917,7 @@ export async function fetchMediaDetails(
 
   const details: MediaDetails = {
     ...base,
+    englishTitle,
     status: ruData.status ?? enData?.status,
     overview,
     tagline,

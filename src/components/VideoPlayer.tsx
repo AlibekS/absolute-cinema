@@ -38,6 +38,7 @@ interface VideoPlayerProps {
   isKpLoading?: boolean;
   imdbRating?: number | null;
   kpRating?: number | null;
+  requestedSeason?: { season: number; nonce: number } | null;
 }
 
 const VOICEOVER_PRESETS = [
@@ -59,6 +60,7 @@ export function VideoPlayer({
   isKpLoading = false,
   imdbRating,
   kpRating,
+  requestedSeason = null,
 }: VideoPlayerProps) {
   const mediaKey = makeMediaKey(details.mediaType, details.id);
 
@@ -73,12 +75,22 @@ export function VideoPlayer({
   const markAutoWatching = useUserStore((s) => s.markAutoWatching);
   const setMediaStatus = useUserStore((s) => s.setMediaStatus);
 
+  const initialRequestedSeason =
+    details.mediaType === 'tv' && requestedSeason && requestedSeason.season > 0
+      ? Math.floor(requestedSeason.season)
+      : null;
+  const initialSeason = initialRequestedSeason ?? entry?.season ?? 1;
+  const initialEpisode =
+    initialRequestedSeason !== null && initialRequestedSeason !== (entry?.season ?? 1)
+      ? 1
+      : entry?.episode ?? 1;
+
   const [cinemaMode, setCinemaMode] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [season, setSeason] = useState<number>(entry?.season ?? 1);
-  const [episode, setEpisode] = useState<number>(entry?.episode ?? 1);
-  const [iframeSeason, setIframeSeason] = useState<number>(entry?.season ?? 1);
-  const [iframeEpisode, setIframeEpisode] = useState<number>(entry?.episode ?? 1);
+  const [season, setSeason] = useState<number>(initialSeason);
+  const [episode, setEpisode] = useState<number>(initialEpisode);
+  const [iframeSeason, setIframeSeason] = useState<number>(initialSeason);
+  const [iframeEpisode, setIframeEpisode] = useState<number>(initialEpisode);
   const [voiceover, setVoiceover] = useState<string>(entry?.voiceover ?? '');
   const [selectedTranslationId, setSelectedTranslationId] = useState<string>('');
   const [selectedTrailerIndex, setSelectedTrailerIndex] = useState<number>(0);
@@ -99,6 +111,11 @@ export function VideoPlayer({
   const suppressIframeReloadFromEntryRef = useRef(false);
   const prevMediaKeyRef = useRef<string>(mediaKey);
   const prevSyncMediaKeyRef = useRef<string>(mediaKey);
+  const lastAppliedSeasonRequestRef = useRef<string | null>(
+    initialRequestedSeason !== null && requestedSeason
+      ? `${mediaKey}:${initialRequestedSeason}:${requestedSeason.nonce}`
+      : null
+  );
   const prevStatusRef = useRef<WatchStatus | null>(entry?.status ?? null);
   const latestProgressRef = useRef({ season, episode, voiceover });
   latestProgressRef.current = { season, episode, voiceover };
@@ -192,8 +209,15 @@ export function VideoPlayer({
   useEffect(() => {
     if (prevSyncMediaKeyRef.current !== mediaKey) {
       prevSyncMediaKeyRef.current = mediaKey;
-      const nextSeason = entry?.season || 1;
-      const nextEpisode = entry?.episode || 1;
+      const requestedNum =
+        details.mediaType === 'tv' && requestedSeason && requestedSeason.season > 0
+          ? Math.floor(requestedSeason.season)
+          : null;
+      const nextSeason = requestedNum ?? entry?.season ?? 1;
+      const nextEpisode =
+        requestedNum !== null && requestedNum !== (entry?.season ?? 1)
+          ? 1
+          : entry?.episode || 1;
       const nextVoiceover = entry?.voiceover || '';
       setSeason(nextSeason);
       setEpisode(nextEpisode);
@@ -201,6 +225,10 @@ export function VideoPlayer({
       setIframeSeason(nextSeason);
       setIframeEpisode(nextEpisode);
       suppressIframeReloadFromEntryRef.current = false;
+      lastAppliedSeasonRequestRef.current =
+        requestedNum !== null && requestedSeason
+          ? `${mediaKey}:${requestedNum}:${requestedSeason.nonce}`
+          : null;
       return;
     }
 
@@ -221,6 +249,28 @@ export function VideoPlayer({
       setIframeEpisode(nextEpisode);
     }
   }, [mediaKey, entry?.season, entry?.episode, entry?.voiceover]);
+
+  // Apply explicit season switches requested from WatchOrderSection or URL ?season=N
+  useEffect(() => {
+    if (details.mediaType !== 'tv' || !requestedSeason || requestedSeason.season <= 0) {
+      return;
+    }
+    const targetSeason = Math.floor(requestedSeason.season);
+    const requestKey = `${mediaKey}:${targetSeason}:${requestedSeason.nonce}`;
+    if (lastAppliedSeasonRequestRef.current === requestKey) return;
+    lastAppliedSeasonRequestRef.current = requestKey;
+
+    const nextEpisode = entry?.season === targetSeason ? entry.episode || 1 : 1;
+    setSeason(targetSeason);
+    setEpisode(nextEpisode);
+    setIframeSeason(targetSeason);
+    setIframeEpisode(nextEpisode);
+    latestProgressRef.current = {
+      ...latestProgressRef.current,
+      season: targetSeason,
+      episode: nextEpisode,
+    };
+  }, [details.mediaType, mediaKey, requestedSeason, entry?.season, entry?.episode]);
 
   // Dub and trailer choices belong to the title, not to saved progress: saving an
   // episode must not switch the player back to the default voiceover.
@@ -535,10 +585,16 @@ export function VideoPlayer({
     updateProgress,
   ]);
 
-  const totalSeasons =
+  const baseTotalSeasons =
     details.seasons && details.seasons.length > 0
       ? details.seasons.length
       : details.numberOfSeasons ?? 1;
+  const totalSeasons = Math.max(
+    baseTotalSeasons,
+    season,
+    entry?.season ?? 1,
+    requestedSeason?.season ?? 1
+  );
 
   const currentSeasonEpisodes = useMemo(() => {
     const found = details.seasons?.find((s) => s.seasonNumber === season);

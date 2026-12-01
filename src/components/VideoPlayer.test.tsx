@@ -223,4 +223,27 @@ describe('VideoPlayer auto-watching & episode sync', () => {
     });
     expect(useUserStore.getState().entries['tv:1399']?.status).toBe('completed');
   });
+
+  it('switches iframe and expands season dropdown for requestedSeason even when TMDb merged seasons into one', async () => {
+    const mergedAnime = makeTvDetails({
+      id: 95479,
+      numberOfSeasons: 1,
+      seasons: [{ id: 1, seasonNumber: 1, name: 'Сезон 1', episodeCount: 59 }],
+    });
+
+    renderWithProviders(
+      <VideoPlayer
+        details={mergedAnime}
+        kpId={1309707}
+        requestedSeason={{ season: 2, nonce: 1 }}
+      />
+    );
+
+    const iframe = (await screen.findByTitle(/^Плеер:/)) as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toContain('season=2');
+    expect(iframe.getAttribute('src')).toContain('episode=1');
+
+    const seasonSelect = screen.getByLabelText('Сезон') as HTMLSelectElement;
+    expect(seasonSelect.value).toBe('2');
+  });
 });

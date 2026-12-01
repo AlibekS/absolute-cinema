@@ -31,6 +31,7 @@ import { hasSupabaseConfig } from '../config/api';
 import { AVATAR_PRESETS } from '../config/avatars';
 import { WATCH_STATUS_META, WATCH_STATUS_ORDER } from '../config/genres';
 import { PLAYER_BALANCERS } from '../config/players';
+import { clearFranchiseCache } from '../services/franchise';
 import { clearRatingsCache } from '../services/ratings';
 import {
   getAuthRedirectUrl,
@@ -253,8 +254,10 @@ export function ProfilePage() {
 
   const handleClearRatingsCache = () => {
     clearRatingsCache();
+    clearFranchiseCache();
     void queryClient.invalidateQueries({ queryKey: ['external-ratings'] });
-    setCacheToast('Кэш рейтингов IMDb и Кинопоиска очищен.');
+    void queryClient.invalidateQueries({ queryKey: ['franchise-watch-order'] });
+    setCacheToast('Кэш рейтингов и порядка просмотра франшиз очищен.');
     window.setTimeout(() => setCacheToast(null), 2500);
   };
 

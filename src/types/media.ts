@@ -90,6 +90,7 @@ export interface CollectionInfo {
 }
 
 export interface MediaDetails extends MediaItem {
+  englishTitle?: string;
   status?: string;
   tagline: string;
   genres: Genre[];
@@ -105,6 +106,41 @@ export interface MediaDetails extends MediaItem {
   collection?: CollectionInfo | null;
   similar: MediaItem[];
   recommendations: MediaItem[];
+}
+
+export type WatchOrderEntryKind = 'tv' | 'season' | 'movie' | 'ova' | 'special';
+
+export interface WatchOrderItem {
+  key: string;
+  mediaType: MediaType;
+  id: number;
+  seasonNumber?: number;
+  title: string;
+  originalTitle: string;
+  posterPath: string | null;
+  releaseDate: string;
+  releaseYear: string;
+  kind: WatchOrderEntryKind;
+  subtitle: string;
+  episodeCount?: number;
+  voteAverage?: number;
+  isUpcoming?: boolean;
+}
+
+export type FranchiseSource =
+  | 'tmdb-collection'
+  | 'tmdb-search'
+  | 'kinopoisk'
+  | 'anilist'
+  | 'demo';
+
+export interface FranchiseWatchOrder {
+  franchiseTitle: string;
+  distinctTitleCount: number;
+  items: WatchOrderItem[];
+  sources: FranchiseSource[];
+  kpChecked?: boolean;
+  fetchedAt: number;
 }
 
 export interface ExternalRatings {

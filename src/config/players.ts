@@ -73,7 +73,7 @@ export const PLAYER_BALANCERS: PlayerBalancer[] = [
     label: 'Оригинал + Субтитры',
     shortLabel: 'Original + Sub',
     description:
-      'Оригинальная звуковая дорожка с поддержкой субтитров (RU / EN и другие языки) через VidSrc и MoviesAPI.',
+      'Оригинальная звуковая дорожка с поддержкой субтитров (RU / EN и другие языки) через проверенные зеркала VidSrc.',
     badge: 'ORIG • SUBS',
     mode: 'iframe',
     movieTemplate: 'https://vidsrc.sh/embed/movie/{tmdb_id}?ds_lang=ru',
@@ -88,19 +88,20 @@ export const PLAYER_BALANCERS: PlayerBalancer[] = [
           'https://vidsrc.sh/embed/tv/{tmdb_id}/{season}/{episode}?ds_lang=ru&autonext=1',
       },
       {
-        id: 'moviesapi-orig',
-        label: 'MoviesAPI',
-        qualityHint: 'HD • Сабы + Серверы',
-        movieTemplate: 'https://moviesapi.to/movie/{tmdb_id}',
-        tvTemplate: 'https://moviesapi.to/tv/{tmdb_id}/{season}/{episode}',
-      },
-      {
         id: 'vsembed-ru',
         label: 'VsEmbed (.ru)',
-        qualityHint: 'Зеркало VidSrc',
+        qualityHint: 'Зеркало .ru',
         movieTemplate: 'https://vsembed.ru/embed/movie/{tmdb_id}?ds_lang=ru',
         tvTemplate:
           'https://vsembed.ru/embed/tv/{tmdb_id}/{season}/{episode}?ds_lang=ru&autonext=1',
+      },
+      {
+        id: 'vsembed-su',
+        label: 'VsEmbed (.su)',
+        qualityHint: 'Зеркало .su',
+        movieTemplate: 'https://vsembed.su/embed/movie/{tmdb_id}?ds_lang=ru',
+        tvTemplate:
+          'https://vsembed.su/embed/tv/{tmdb_id}/{season}/{episode}?ds_lang=ru&autonext=1',
       },
     ],
   },
@@ -109,32 +110,18 @@ export const PLAYER_BALANCERS: PlayerBalancer[] = [
     label: 'Резервный плеер',
     shortLabel: 'Резерв',
     description:
-      'Независимые запасные источники (MoviesAPI / 2Embed / VidSrc.to / VidSrc2) по TMDb ID на случай недоступности основного плеера.',
+      'Запасные источники (2Embed / VidSrc2 / VsEmbed) по TMDb ID на случай недоступности основного плеера.',
     badge: 'BACKUP',
     mode: 'iframe',
-    movieTemplate: 'https://moviesapi.to/movie/{tmdb_id}',
-    tvTemplate: 'https://moviesapi.to/tv/{tmdb_id}/{season}/{episode}',
+    movieTemplate: 'https://www.2embed.cc/embed/{tmdb_id}',
+    tvTemplate: 'https://www.2embed.cc/embedtv/{tmdb_id}&s={season}&e={episode}',
     mirrors: [
-      {
-        id: 'moviesapi-backup',
-        label: 'MoviesAPI',
-        qualityHint: 'HD • Мульти-сервер',
-        movieTemplate: 'https://moviesapi.to/movie/{tmdb_id}',
-        tvTemplate: 'https://moviesapi.to/tv/{tmdb_id}/{season}/{episode}',
-      },
       {
         id: '2embed-cc',
         label: '2Embed',
-        qualityHint: '1080p • Резерв',
+        qualityHint: '1080p • Мульти-сервер',
         movieTemplate: 'https://www.2embed.cc/embed/{tmdb_id}',
         tvTemplate: 'https://www.2embed.cc/embedtv/{tmdb_id}&s={season}&e={episode}',
-      },
-      {
-        id: 'vidsrc-to',
-        label: 'VidSrc.to',
-        qualityHint: '1080p • Сабы',
-        movieTemplate: 'https://vidsrc.to/embed/movie/{tmdb_id}',
-        tvTemplate: 'https://vidsrc.to/embed/tv/{tmdb_id}/{season}/{episode}',
       },
       {
         id: 'vidsrc2-ru',
@@ -143,6 +130,14 @@ export const PLAYER_BALANCERS: PlayerBalancer[] = [
         movieTemplate: 'https://vidsrc2.ru/embed/movie/{tmdb_id}?ds_lang=ru',
         tvTemplate:
           'https://vidsrc2.ru/embed/tv/{tmdb_id}/{season}/{episode}?ds_lang=ru&autonext=1',
+      },
+      {
+        id: 'vsembed-su-backup',
+        label: 'VsEmbed (.su)',
+        qualityHint: 'Зеркало .su',
+        movieTemplate: 'https://vsembed.su/embed/movie/{tmdb_id}?ds_lang=ru',
+        tvTemplate:
+          'https://vsembed.su/embed/tv/{tmdb_id}/{season}/{episode}?ds_lang=ru&autonext=1',
       },
     ],
   },

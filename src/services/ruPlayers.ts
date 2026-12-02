@@ -236,6 +236,228 @@ function buildKodikDirectSource(
   };
 }
 
+const RU_AVAILABILITY_CACHE_KEY = 'absolute_cinema_ru_availability_v1';
+const RU_AVAILABILITY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const DEFAULT_BG_AVAILABILITY_SPACING_MS = 350;
+
+interface RuAvailabilityCacheEntry {
+  available: boolean;
+  checkedAt: number;
+}
+
+type RuAvailabilityCacheStore = Record<string, RuAvailabilityCacheEntry>;
+
+function readAvailabilityCache(): RuAvailabilityCacheStore {
+  try {
+    const raw = localStorage.getItem(RU_AVAILABILITY_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as RuAvailabilityCacheStore;
+  } catch {
+    return {};
+  }
+}
+
+function writeAvailabilityCache(store: RuAvailabilityCacheStore): void {
+  try {
+    const now = Date.now();
+    const pruned: RuAvailabilityCacheStore = {};
+    for (const [k, v] of Object.entries(store)) {
+      if (v && typeof v.checkedAt === 'number' && now - v.checkedAt < RU_AVAILABILITY_TTL_MS) {
+        pruned[k] = v;
+      }
+    }
+    localStorage.setItem(RU_AVAILABILITY_CACHE_KEY, JSON.stringify(pruned));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearRuAvailabilityCache(): void {
+  try {
+    localStorage.removeItem(RU_AVAILABILITY_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function makeAvailabilityKeys(kpId?: number | null, imdbId?: string | null): string[] {
+  const keys: string[] = [];
+  if (kpId && kpId > 0) keys.push(`kp:${kpId}`);
+  const cleanImdb = imdbId?.trim();
+  if (cleanImdb) keys.push(`imdb:${cleanImdb}`);
+  return keys;
+}
+
+export function getCachedRuAvailability(params: {
+  kpId?: number | null;
+  imdbId?: string | null;
+}): boolean | null {
+  const keys = makeAvailabilityKeys(params.kpId, params.imdbId);
+  if (keys.length === 0) return null;
+  const store = readAvailabilityCache();
+  const now = Date.now();
+  for (const key of keys) {
+    const entry = store[key];
+    if (entry && now - entry.checkedAt < RU_AVAILABILITY_TTL_MS) {
+      return entry.available;
+    }
+  }
+  return null;
+}
+
+function recordRuAvailability(
+  kpId: number | null | undefined,
+  imdbId: string | null | undefined,
+  available: boolean
+): void {
+  const keys = makeAvailabilityKeys(kpId, imdbId);
+  if (keys.length === 0) return;
+  const store = readAvailabilityCache();
+  const now = Date.now();
+  for (const key of keys) {
+    store[key] = { available, checkedAt: now };
+  }
+  writeAvailabilityCache(store);
+}
+
+// Coordinate mirror traffic so active VideoPlayer fetches always run ahead of
+// background franchise checks, and background checks never burst into 429 limits.
+let activeInteractiveRuFetches = 0;
+let interactiveWaiters: Array<() => void> = [];
+let bgQueueTail: Promise<void> = Promise.resolve();
+let lastBgMirrorRequestAt = 0;
+
+function notifyInteractiveIdle(): void {
+  if (activeInteractiveRuFetches > 0) return;
+  const waiters = interactiveWaiters;
+  interactiveWaiters = [];
+  for (const resolve of waiters) resolve();
+}
+
+function waitForInteractiveIdle(signal?: AbortSignal): Promise<void> {
+  if (activeInteractiveRuFetches === 0 || signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => resolve();
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    interactiveWaiters.push(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    });
+  });
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = globalThis.setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function enqueueBackgroundCheck<T>(
+  task: () => Promise<T>,
+  spacingMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  const run = bgQueueTail.then(async () => {
+    await waitForInteractiveIdle(signal);
+    const elapsed = Date.now() - lastBgMirrorRequestAt;
+    if (lastBgMirrorRequestAt > 0 && elapsed < spacingMs) {
+      await sleepAbortable(spacingMs - elapsed, signal);
+    }
+    await waitForInteractiveIdle(signal);
+    lastBgMirrorRequestAt = Date.now();
+    return task();
+  });
+  bgQueueTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+/**
+ * Checks whether a title actually has at least one playable RU balancer stream.
+ * Returns `true` (playable), `false` (confirmed 0 streams), or `null` (transient network/429 error).
+ * Results are cached in localStorage for 7 days and serialized through a throttled background queue.
+ */
+export async function checkRuPlayerAvailability(params: {
+  imdbId?: string | null;
+  kpId?: number | null;
+  signal?: AbortSignal;
+  spacingMs?: number;
+}): Promise<boolean | null> {
+  const { imdbId, kpId, signal, spacingMs = DEFAULT_BG_AVAILABILITY_SPACING_MS } = params;
+  const cleanImdb = imdbId?.trim() || '';
+  const hasKp = Boolean(kpId && kpId > 0);
+
+  if (!hasKp && !cleanImdb) {
+    return false;
+  }
+
+  const cached = getCachedRuAvailability({ kpId, imdbId: cleanImdb });
+  if (cached !== null) {
+    return cached;
+  }
+
+  return enqueueBackgroundCheck<boolean | null>(
+    async () => {
+      if (signal?.aborted) return null;
+
+      // Re-check cache in case another queued task or VideoPlayer just populated it
+      const rechecked = getCachedRuAvailability({ kpId, imdbId: cleanImdb });
+      if (rechecked !== null) {
+        return rechecked;
+      }
+
+      const queries: Array<{ param: 'kinopoisk' | 'imdb'; value: string }> = [];
+      if (hasKp) queries.push({ param: 'kinopoisk', value: String(kpId) });
+      if (cleanImdb) queries.push({ param: 'imdb', value: cleanImdb });
+
+      let anyCleanEmpty = false;
+
+      for (const query of queries) {
+        for (const mirror of RU_PLAYERS_API_MIRRORS) {
+          if (signal?.aborted) return null;
+          const result = await queryMirror(mirror, query.param, query.value, signal);
+          if (result.sources.length > 0) {
+            recordRuAvailability(kpId, cleanImdb, true);
+            return true;
+          }
+          if (result.ok) {
+            anyCleanEmpty = true;
+            // Clean 200 OK with 0 playable streams on the primary mirror — stop trying dead fallback mirrors
+            break;
+          }
+        }
+      }
+
+      if (anyCleanEmpty) {
+        recordRuAvailability(kpId, cleanImdb, false);
+        return false;
+      }
+
+      // Mirrors errored / rate-limited: fail-open without caching
+      return null;
+    },
+    spacingMs,
+    signal
+  );
+}
+
 /**
  * Resolves live RU direct embed balancers (Alloha, Collaps, VeoVeo, Kodik, Turbo, etc.).
  * Priority: exact Kinopoisk ID -> exact IMDb ID.
@@ -255,31 +477,12 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
   let resolved: RuPlayerSource[] = [];
   let anyMirrorRespondedOk = false;
 
-  for (const query of exactQueries) {
-    for (const mirror of RU_PLAYERS_API_MIRRORS) {
-      if (signal?.aborted) return [];
-      const result = await queryMirror(mirror, query.param, query.value, signal);
-      if (result.ok) {
-        anyMirrorRespondedOk = true;
-      }
-      if (result.sources.length > 0) {
-        resolved = result.sources;
-        break;
-      }
-    }
-    if (resolved.length > 0) break;
-  }
-
-  // Only allow title search if we have NO external IDs at all (never override exact ID miss with fuzzy match!)
-  if (resolved.length === 0 && exactQueries.length === 0) {
-    const titleCandidates = Array.from(
-      new Set([originalTitle?.trim(), title?.trim()].filter((v): v is string => Boolean(v)))
-    );
-
-    for (const candidate of titleCandidates) {
+  activeInteractiveRuFetches += 1;
+  try {
+    for (const query of exactQueries) {
       for (const mirror of RU_PLAYERS_API_MIRRORS) {
         if (signal?.aborted) return [];
-        const result = await queryMirror(mirror, 'title', candidate, signal);
+        const result = await queryMirror(mirror, query.param, query.value, signal);
         if (result.ok) {
           anyMirrorRespondedOk = true;
         }
@@ -290,9 +493,39 @@ export async function fetchRuPlayers(params: FetchRuPlayersParams): Promise<RuPl
       }
       if (resolved.length > 0) break;
     }
+
+    // Only allow title search if we have NO external IDs at all (never override exact ID miss with fuzzy match!)
+    if (resolved.length === 0 && exactQueries.length === 0) {
+      const titleCandidates = Array.from(
+        new Set([originalTitle?.trim(), title?.trim()].filter((v): v is string => Boolean(v)))
+      );
+
+      for (const candidate of titleCandidates) {
+        for (const mirror of RU_PLAYERS_API_MIRRORS) {
+          if (signal?.aborted) return [];
+          const result = await queryMirror(mirror, 'title', candidate, signal);
+          if (result.ok) {
+            anyMirrorRespondedOk = true;
+          }
+          if (result.sources.length > 0) {
+            resolved = result.sources;
+            break;
+          }
+        }
+        if (resolved.length > 0) break;
+      }
+    }
+  } finally {
+    activeInteractiveRuFetches = Math.max(0, activeInteractiveRuFetches - 1);
+    notifyInteractiveIdle();
   }
 
   const apiResolvedCount = resolved.length;
+
+  // Record confirmed availability for exact IDs so WatchOrder checks reuse it without extra requests
+  if (exactQueries.length > 0 && anyMirrorRespondedOk) {
+    recordRuAvailability(kpId, imdbId, apiResolvedCount > 0);
+  }
 
   // If mirrors answered cleanly with 0 streams for exact IDs, the title is genuinely not available yet.
   // Do not inject fallback embeds that may show a 404 or unrelated movie.

@@ -796,6 +796,17 @@ export async function fetchTvSeasonsSummary(tvId: number): Promise<SeasonSummary
     }));
 }
 
+export async function fetchTmdbImdbId(
+  mediaType: MediaType,
+  id: number
+): Promise<string | null> {
+  const { tmdbApiKey } = getEffectiveApiKeys();
+  if (!tmdbApiKey || !Number.isFinite(id) || id <= 0) return null;
+
+  const data = await tmdbFetch<{ imdb_id?: string | null }>(`/${mediaType}/${id}/external_ids`);
+  return data.imdb_id?.trim() || null;
+}
+
 export async function fetchMediaDetails(
   mediaType: MediaType,
   id: number

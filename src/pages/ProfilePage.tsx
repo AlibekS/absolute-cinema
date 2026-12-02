@@ -33,6 +33,7 @@ import { WATCH_STATUS_META, WATCH_STATUS_ORDER } from '../config/genres';
 import { PLAYER_BALANCERS } from '../config/players';
 import { clearFranchiseCache } from '../services/franchise';
 import { clearRatingsCache } from '../services/ratings';
+import { clearRuAvailabilityCache } from '../services/ruPlayers';
 import {
   getAuthRedirectUrl,
   getSupabaseClient,
@@ -255,6 +256,7 @@ export function ProfilePage() {
   const handleClearRatingsCache = () => {
     clearRatingsCache();
     clearFranchiseCache();
+    clearRuAvailabilityCache();
     void queryClient.invalidateQueries({ queryKey: ['external-ratings'] });
     void queryClient.invalidateQueries({ queryKey: ['franchise-watch-order'] });
     setCacheToast('Кэш рейтингов и порядка просмотра франшиз очищен.');

@@ -11,9 +11,15 @@ import type {
   WatchOrderItem,
 } from '../types/media';
 import { isUnreleasedMedia } from '../utils/release';
-import { fetchTvSeasonsSummary, searchTmdbMultiCandidates } from './tmdb';
+import { checkRuPlayerAvailability } from './ruPlayers';
+import {
+  fetchTmdbImdbId,
+  fetchTvSeasonsSummary,
+  searchTmdbMultiCandidates,
+} from './tmdb';
 
-const FRANCHISE_CACHE_KEY = 'absolute_cinema_franchise_cache_v1';
+const LEGACY_FRANCHISE_CACHE_KEY = 'absolute_cinema_franchise_cache_v1';
+const FRANCHISE_CACHE_KEY = 'absolute_cinema_franchise_cache_v2';
 const FRANCHISE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 
@@ -21,6 +27,16 @@ const MAX_EXPANDED_SEASONS = 8;
 const MAX_TV_SEASON_LOOKUPS = 3;
 const MAX_KP_TMDB_LOOKUPS = 10;
 const MAX_ANILIST_TMDB_LOOKUPS = 6;
+const MAX_PLAYABILITY_CHECKS = 12;
+
+// Drop v1 cache left from earlier builds (which could contain homonyms or unverified recaps)
+try {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.removeItem(LEGACY_FRANCHISE_CACHE_KEY);
+  }
+} catch {
+  // Ignore storage access errors
+}
 
 type FranchiseCacheStore = Record<string, FranchiseWatchOrder>;
 
@@ -51,6 +67,7 @@ function writeCache(store: FranchiseCacheStore): void {
 
 export function clearFranchiseCache(): void {
   try {
+    localStorage.removeItem(LEGACY_FRANCHISE_CACHE_KEY);
     localStorage.removeItem(FRANCHISE_CACHE_KEY);
   } catch {
     // Ignore storage errors
@@ -72,7 +89,10 @@ function saveCachedFranchise(cacheKey: string, data: FranchiseWatchOrder): void 
 }
 
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const CYRILLIC_RE = /[а-яёА-ЯЁ]/;
 const JP_MOVIE_PREFIX_RE = /^(?:劇場版総集編|劇場版|映画)\s*/;
+const RECAP_TEXT_RE =
+  /総集編|特別編集版|先行上映|総集|\brecap\b|\bcompilation\b|компиляц|рекап|пересказ/i;
 
 export function isAnimeMedia(
   item: Pick<MediaItem, 'genreIds' | 'originalLanguage'> & { genres?: { id: number }[] }
@@ -80,6 +100,28 @@ export function isAnimeMedia(
   const isAnimation =
     item.genreIds.includes(16) || Boolean(item.genres?.some((g) => g.id === 16));
   return isAnimation && item.originalLanguage === 'ja';
+}
+
+export function isRecapText(text?: string | null): boolean {
+  if (!text) return false;
+  return RECAP_TEXT_RE.test(text);
+}
+
+export function isUntranslatedAnimeMovie(
+  item: Pick<MediaItem, 'mediaType' | 'title'>
+): boolean {
+  return item.mediaType === 'movie' && CJK_RE.test(item.title) && !CYRILLIC_RE.test(item.title);
+}
+
+export function isRecapOrCompilationItem(
+  item: Pick<MediaItem, 'mediaType' | 'title' | 'originalTitle' | 'overview'>
+): boolean {
+  return (
+    isRecapText(item.title) ||
+    isRecapText(item.originalTitle) ||
+    isRecapText(item.overview) ||
+    isUntranslatedAnimeMovie(item)
+  );
 }
 
 export function stripJapaneseMediaPrefix(raw: string): string {
@@ -111,12 +153,13 @@ export function extractFranchiseRoot(raw: string): string {
     }
   }
 
-  // Iteratively peel trailing movie / part / season / sequel suffixes
+  // Iteratively peel trailing movie / part / season / sequel / Japanese arc suffixes
   const trailingPatterns: RegExp[] = [
     /(?:\.?\s*(?:фильм|the\s+movie|movie|film|ova|ова|спешл|special))(?:\s+\d+)?$/iu,
     /\s+(?:часть|part|сезон|season)\s+[\p{L}\d]+$/iu,
     /\s+\d+(?:st|nd|rd|th)\s+season$/iu,
     /\s+(?:final\s+season|финальный\s+сезон)$/iu,
+    /\s+\S+[編篇]$/u,
     /\s+(?:0|[1-9]\d*|ii|iii|iv|v|vi)$/iu,
   ];
 
@@ -148,6 +191,7 @@ function cleanForPrefixCheck(raw: string): string {
   return stripJapaneseMediaPrefix(raw)
     .toLowerCase()
     .replace(/ё/g, 'е')
+    .replace(/[「」『』]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -164,7 +208,6 @@ export function matchesFranchiseRoot(
   if (cleanCandidate === cleanRoot) return true;
 
   if (!cleanCandidate.startsWith(cleanRoot)) {
-    // Also tolerate punctuation differences inside the root itself (e.g., commas/quotes)
     const normRoot = normalizeTitleForCompare(root);
     const normCandidate = normalizeTitleForCompare(candidateTitle);
     if (!normRoot || normCandidate !== normRoot) {
@@ -187,8 +230,6 @@ export function matchesFranchiseRoot(
     return /^[\s:：\-—–/|.,!?·(（\d]/.test(rest);
   }
 
-  // Non-anime strict mode: require an explicit subtitle delimiter or sequel marker
-  // so "Interstellar" never matches unrelated "Interstellar Wars"
   return (
     /^[:：\-—–/|·(]/.test(rest) ||
     /^\s*[:：\-—–/|·(]/.test(rest) ||
@@ -221,8 +262,6 @@ function translateKpRelation(relationType?: string | null): string {
       return 'предыстория';
     case 'SEQUEL':
       return 'продолжение';
-    case 'REMAKE':
-      return 'ремейк';
     default:
       return '';
   }
@@ -265,6 +304,8 @@ async function fetchKpSequelsAndPrequels(
     for (const raw of rawList) {
       const id = raw.filmId ?? raw.kinopoiskId;
       if (!id || seenIds.has(id)) continue;
+      // Strictly exclude unrelated remakes / separate-era adaptations (e.g., Dune 1984, Odyssey 1997)
+      if ((raw.relationType ?? '').toUpperCase() === 'REMAKE') continue;
       seenIds.add(id);
       items.push({
         kpId: id,
@@ -325,18 +366,17 @@ interface AniListGraphNode {
   isMainSequelChain: boolean;
 }
 
-const ANILIST_ALLOWED_FORMATS = new Set(['TV', 'TV_SHORT', 'MOVIE', 'ONA', 'OVA', 'SPECIAL']);
+const ANILIST_ALLOWED_FORMATS = new Set(['TV', 'TV_SHORT', 'MOVIE', 'ONA', 'OVA']);
+// Exclude SUMMARY, COMPILATION, and ALTERNATIVE (recap movies / alternate re-edits)
 const ANILIST_ALLOWED_RELATIONS = new Set([
   'PREQUEL',
   'SEQUEL',
   'PARENT',
   'SIDE_STORY',
-  'SUMMARY',
   'SPIN_OFF',
-  'ALTERNATIVE',
-  'COMPILATION',
   'CONTAINS',
 ]);
+const ANILIST_RECAP_RELATIONS = new Set(['SUMMARY', 'COMPILATION']);
 
 const ANILIST_FRANCHISE_QUERY = `
 query ($search: String) {
@@ -448,23 +488,36 @@ function translateAniListRelation(relationType: string, format: string): string 
       return 'ответвление';
     case 'SPIN_OFF':
       return 'спин-офф';
-    case 'SUMMARY':
-    case 'COMPILATION':
-      return 'компиляция';
-    case 'ALTERNATIVE':
-      return 'альтернативная версия';
     default:
       return '';
   }
 }
 
-async function fetchAniListGraph(
-  details: MediaDetails
-): Promise<{ nodes: AniListGraphNode[]; ok: boolean }> {
+function collectAniListNodeTitles(node: AniListRawNode): string[] {
+  return [node.title?.native, node.title?.english, node.title?.romaji]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .map(normalizeTitleForCompare)
+    .filter((t) => t.length >= 2);
+}
+
+function isAniListNodeRecapTitle(node: AniListRawNode): boolean {
+  return (
+    isRecapText(node.title?.native) ||
+    isRecapText(node.title?.english) ||
+    isRecapText(node.title?.romaji)
+  );
+}
+
+async function fetchAniListGraph(details: MediaDetails): Promise<{
+  nodes: AniListGraphNode[];
+  blockedRecapTitles: Set<string>;
+  ok: boolean;
+}> {
   const queries = Array.from(
     new Set(
       [
         stripJapaneseMediaPrefix(details.originalTitle),
+        extractFranchiseRoot(details.originalTitle),
         details.englishTitle?.trim(),
         extractFranchiseRoot(details.englishTitle ?? ''),
       ].filter((q): q is string => Boolean(q && q.length >= 2))
@@ -472,7 +525,7 @@ async function fetchAniListGraph(
   ).slice(0, 2);
 
   if (queries.length === 0) {
-    return { nodes: [], ok: true };
+    return { nodes: [], blockedRecapTitles: new Set(), ok: true };
   }
 
   let anyRequestFailed = false;
@@ -518,31 +571,90 @@ async function fetchAniListGraph(
   }
 
   if (!matchedRoot) {
-    return { nodes: [], ok: !anyRequestFailed };
+    return { nodes: [], blockedRecapTitles: new Set(), ok: !anyRequestFailed };
   }
 
-  // Collect all anime nodes within 2 hops + directed edges so labels stay consistent
   const rawNodes = new Map<number, AniListRawNode>();
+  const blockedIds = new Set<number>();
+  const primaryStoryIds = new Set<number>();
+  const alternateRecapCandidates = new Map<number, AniListRawNode>();
+  const blockedRecapTitles = new Set<string>();
   const directedEdges: Array<{ fromId: number; toId: number; relationType: string }> = [];
 
-  const registerNode = (node: AniListRawNode) => {
+  const markAsRecap = (node: AniListRawNode) => {
+    blockedIds.add(node.id);
+    for (const t of collectAniListNodeTitles(node)) {
+      blockedRecapTitles.add(t);
+    }
+  };
+
+  const registerNode = (node: AniListRawNode): boolean => {
     const fmt = (node.format ?? '').toUpperCase();
     if (node.type && node.type !== 'ANIME') return false;
-    if (fmt && !ANILIST_ALLOWED_FORMATS.has(fmt)) return false;
+    if (isAniListNodeRecapTitle(node)) {
+      markAsRecap(node);
+      return false;
+    }
+    if (fmt && !ANILIST_ALLOWED_FORMATS.has(fmt)) {
+      if (fmt === 'SPECIAL') markAsRecap(node);
+      return false;
+    }
     if (!rawNodes.has(node.id)) {
       rawNodes.set(node.id, node);
     }
     return true;
   };
 
-  registerNode(matchedRoot);
+  const rootIsRecap = isAniListNodeRecapTitle(matchedRoot);
+  if (rootIsRecap) {
+    markAsRecap(matchedRoot);
+  } else {
+    if (registerNode(matchedRoot)) {
+      primaryStoryIds.add(matchedRoot.id);
+    }
+  }
 
   const walkEdges = (parent: AniListRawNode, depth: number) => {
     const edges = parent.relations?.edges ?? [];
     for (const edge of edges) {
       const rel = (edge.relationType ?? '').toUpperCase();
-      if (!ANILIST_ALLOWED_RELATIONS.has(rel) || !edge.node) continue;
+      if (!edge.node) continue;
+      if (edge.node.type && edge.node.type !== 'ANIME') continue;
+
+      const targetFmt = (edge.node.format ?? '').toUpperCase();
+      const parentFmt = (parent.format ?? '').toUpperCase();
+      const isAlternateRecapMovie =
+        rel === 'ALTERNATIVE' &&
+        (targetFmt === 'MOVIE' || targetFmt === 'SPECIAL') &&
+        (parentFmt === 'TV' || parentFmt === 'TV_SHORT');
+
+      if (ANILIST_RECAP_RELATIONS.has(rel)) {
+        markAsRecap(edge.node);
+        // If user opened a recap root itself, still allow stepping into its parent TV show
+        if (parent.id === matchedRoot?.id && (targetFmt === 'TV' || targetFmt === 'TV_SHORT')) {
+          if (registerNode(edge.node) && depth < 2) {
+            primaryStoryIds.add(edge.node.id);
+            walkEdges(edge.node, depth + 1);
+          }
+        }
+        continue;
+      }
+
+      if (isAlternateRecapMovie) {
+        alternateRecapCandidates.set(edge.node.id, edge.node);
+        continue;
+      }
+
+      if (!ANILIST_ALLOWED_RELATIONS.has(rel)) continue;
       if (!registerNode(edge.node)) continue;
+      if (
+        rel === 'PREQUEL' ||
+        rel === 'SEQUEL' ||
+        rel === 'SIDE_STORY' ||
+        rel === 'SPIN_OFF'
+      ) {
+        primaryStoryIds.add(edge.node.id);
+      }
       directedEdges.push({ fromId: parent.id, toId: edge.node.id, relationType: rel });
       if (depth < 2) {
         walkEdges(edge.node, depth + 1);
@@ -552,9 +664,23 @@ async function fetchAniListGraph(
 
   walkEdges(matchedRoot, 1);
 
+  // Only block ALTERNATIVE movies that were NOT reached via a real story edge (e.g. JJK Hidden Inventory Movie),
+  // preserving original sequel movies that later got adapted into TV arcs (e.g. Demon Slayer: Mugen Train).
+  for (const [id, node] of alternateRecapCandidates.entries()) {
+    if (!primaryStoryIds.has(id)) {
+      markAsRecap(node);
+    }
+  }
+
+  // Remove any node that was flagged as a recap
+  for (const id of blockedIds) {
+    rawNodes.delete(id);
+  }
+
   // Identify TV nodes connected via PREQUEL/SEQUEL chain (potential seasons of the main TV show)
   const mainTvChainIds = new Set<number>();
   const tvSeed =
+    !blockedIds.has(matchedRoot.id) &&
     (matchedRoot.format === 'TV' || matchedRoot.format === 'TV_SHORT')
       ? matchedRoot.id
       : Array.from(rawNodes.values()).find(
@@ -590,7 +716,6 @@ async function fetchAniListGraph(
     const fmt = (node.format ?? 'TV').toUpperCase();
     const { iso, year } = formatAniListDate(node.startDate);
 
-    // Derive a franchise-consistent role label for this node
     let relationLabel = '';
     const incomingFromTv = directedEdges.find(
       (e) =>
@@ -609,7 +734,6 @@ async function fetchAniListGraph(
       relationLabel = translateAniListRelation(incomingFromTv.relationType, fmt);
     } else if (outgoingToTv) {
       if (outgoingToTv.relationType === 'SEQUEL' && fmt === 'MOVIE') {
-        // Movie whose sequel is the TV show => this movie is a prequel
         relationLabel = 'предыстория';
       } else if (outgoingToTv.relationType === 'PREQUEL' && fmt === 'MOVIE') {
         relationLabel = 'продолжение';
@@ -635,13 +759,14 @@ async function fetchAniListGraph(
     });
   }
 
-  return { nodes: graphNodes, ok: true };
+  return { nodes: graphNodes, blockedRecapTitles, ok: true };
 }
 
 interface FranchiseEntity {
   item: MediaItem;
   relationLabel: string;
   kindOverride?: WatchOrderEntryKind;
+  kpId?: number | null;
 }
 
 function isDocumentaryJunk(candidate: MediaItem, currentDetails: MediaDetails): boolean {
@@ -651,42 +776,22 @@ function isDocumentaryJunk(candidate: MediaItem, currentDetails: MediaDetails): 
   return candidate.genreIds.includes(99);
 }
 
-function hasSharedGenre(candidate: MediaItem, currentDetails: MediaDetails): boolean {
-  const currentGenres = new Set<number>([
-    ...currentDetails.genreIds,
-    ...currentDetails.genres.map((g) => g.id),
-  ]);
-  if (currentGenres.size === 0 || candidate.genreIds.length === 0) return true;
-  // Map between equivalent TMDb movie/tv genre IDs (Action<->Action&Adventure, Sci-Fi/Fantasy<->Sci-Fi&Fantasy)
-  const expand = (ids: Iterable<number>): Set<number> => {
-    const out = new Set<number>();
-    for (const id of ids) {
-      out.add(id);
-      if (id === 28 || id === 12 || id === 10759) {
-        out.add(28);
-        out.add(12);
-        out.add(10759);
-      }
-      if (id === 878 || id === 14 || id === 10765) {
-        out.add(878);
-        out.add(14);
-        out.add(10765);
-      }
-    }
-    return out;
-  };
-
-  const expandedCurrent = expand(currentGenres);
-  for (const gid of expand(candidate.genreIds)) {
-    if (expandedCurrent.has(gid)) return true;
-  }
-  return false;
-}
-
 function isLowQualityGhost(candidate: MediaItem): boolean {
   if (isUnreleasedMedia({ releaseDate: candidate.releaseDate })) return false;
   if (!candidate.releaseDate) return false;
   return candidate.voteCount < 5;
+}
+
+function matchesBlockedRecapTitle(item: MediaItem, blockedTitles: Set<string>): boolean {
+  if (blockedTitles.size === 0) return false;
+  const candTitles = [item.title, item.originalTitle]
+    .filter(Boolean)
+    .map(normalizeTitleForCompare)
+    .filter((t) => t.length >= 2);
+  for (const ct of candTitles) {
+    if (blockedTitles.has(ct)) return true;
+  }
+  return false;
 }
 
 function matchTmdbItemToTitles(
@@ -841,6 +946,15 @@ function sortWatchOrderItems(items: WatchOrderItem[]): WatchOrderItem[] {
   });
 }
 
+function isEntityUnreleased(entity: MediaItem, currentDetails: MediaDetails): boolean {
+  const status =
+    entity.mediaType === currentDetails.mediaType && entity.id === currentDetails.id
+      ? currentDetails.status
+      : undefined;
+  if (!entity.releaseDate?.trim()) return true;
+  return isUnreleasedMedia({ releaseDate: entity.releaseDate, status });
+}
+
 function buildDemoFranchise(details: MediaDetails): FranchiseWatchOrder {
   const entities = new Map<string, FranchiseEntity>();
   entities.set(`${details.mediaType}:${details.id}`, {
@@ -848,7 +962,11 @@ function buildDemoFranchise(details: MediaDetails): FranchiseWatchOrder {
     relationLabel: '',
   });
 
-  if (details.collection && details.collection.parts.length > 1) {
+  if (
+    details.collection &&
+    details.collection.parts.length > 1 &&
+    !isRecapText(details.collection.name)
+  ) {
     for (const part of details.collection.parts) {
       entities.set(`${part.mediaType}:${part.id}`, {
         item: part,
@@ -857,18 +975,22 @@ function buildDemoFranchise(details: MediaDetails): FranchiseWatchOrder {
     }
   } else {
     const mockDetails = getMockMediaDetails(details.mediaType, details.id);
-    if (mockDetails.collection && mockDetails.collection.parts.length > 1) {
+    if (
+      mockDetails.collection &&
+      mockDetails.collection.parts.length > 1 &&
+      !isRecapText(mockDetails.collection.name)
+    ) {
       for (const part of mockDetails.collection.parts) {
         entities.set(`${part.mediaType}:${part.id}`, {
           item: part,
           relationLabel: '',
         });
       }
-    } else {
+    } else if (isAnimeMedia(details)) {
       const root = extractFranchiseRoot(details.title);
       if (isValidFranchiseRoot(root)) {
         for (const mock of MOCK_MEDIA_ITEMS) {
-          if (matchesFranchiseRoot(mock.title, root, true)) {
+          if (isAnimeMedia(mock) && matchesFranchiseRoot(mock.title, root, false)) {
             entities.set(`${mock.mediaType}:${mock.id}`, {
               item: mock,
               relationLabel: '',
@@ -876,6 +998,12 @@ function buildDemoFranchise(details: MediaDetails): FranchiseWatchOrder {
           }
         }
       }
+    }
+  }
+
+  for (const [key, entity] of Array.from(entities.entries())) {
+    if (isEntityUnreleased(entity.item, details) || isRecapOrCompilationItem(entity.item)) {
+      entities.delete(key);
     }
   }
 
@@ -904,7 +1032,7 @@ function buildDemoFranchise(details: MediaDetails): FranchiseWatchOrder {
       kind,
       subtitle,
       voteAverage: entity.item.voteAverage,
-      isUpcoming: !entity.item.releaseDate || isUnreleasedMedia({ releaseDate: entity.item.releaseDate }),
+      isUpcoming: false,
     };
   });
 
@@ -948,7 +1076,8 @@ export async function fetchFranchiseWatchOrder(
   const upsertEntity = (
     item: MediaItem,
     relationLabel = '',
-    kindOverride?: WatchOrderEntryKind
+    kindOverride?: WatchOrderEntryKind,
+    entityKpId?: number | null
   ) => {
     const key = `${item.mediaType}:${item.id}`;
     const existing = entities.get(key);
@@ -959,23 +1088,31 @@ export async function fetchFranchiseWatchOrder(
       if (!existing.kindOverride && kindOverride) {
         existing.kindOverride = kindOverride;
       }
+      if (!existing.kpId && entityKpId) {
+        existing.kpId = entityKpId;
+      }
       return;
     }
-    entities.set(key, { item, relationLabel, kindOverride });
+    entities.set(key, { item, relationLabel, kindOverride, kpId: entityKpId ?? item.kpId ?? null });
   };
 
-  // Always seed with the current title
-  upsertEntity(details);
+  // Seed with the current title (later filtered if it is itself unreleased/recap/unplayable)
+  upsertEntity(details, '', undefined, kpId);
 
-  // 1. TMDb Movie Collection (zero extra requests — already loaded with details)
-  if (details.collection && details.collection.parts.length > 1) {
+  // 1. TMDb Official Movie Collection — ignore anime recap/compilation collections (e.g. 鬼滅の刃 総集編)
+  const hasValidCollection =
+    Boolean(details.collection && details.collection.parts.length > 1) &&
+    !isRecapText(details.collection?.name);
+
+  if (hasValidCollection && details.collection) {
     sources.add('tmdb-collection');
     for (const part of details.collection.parts) {
+      if (isAnime && isRecapOrCompilationItem(part)) continue;
       upsertEntity(part);
     }
   }
 
-  // Prepare franchise roots for filtered TMDb search
+  // Prepare franchise roots (used ONLY for anime resolution — never for non-anime homonyms!)
   const ruRoot = extractFranchiseRoot(details.title);
   const origRoot = extractFranchiseRoot(details.originalTitle);
   const enRoot = details.englishTitle ? extractFranchiseRoot(details.englishTitle) : '';
@@ -983,7 +1120,9 @@ export async function fetchFranchiseWatchOrder(
     new Set([origRoot, enRoot, ruRoot].filter(isValidFranchiseRoot))
   );
 
-  // 2. Parallel upstream queries: Kinopoisk sequels/prequels, AniList graph (anime only), TMDb root search
+  // 2. Parallel upstream queries:
+  //    - Non-anime: ONLY Kinopoisk sequels/prequels (no TMDb title search -> zero homonyms like Odyssey 1992!)
+  //    - Anime: Kinopoisk + AniList graph + TMDb Japanese candidate pool for ID resolution
   const kpPromise =
     kpApiKey && kpId && kpId > 0
       ? fetchKpSequelsAndPrequels(kpId, kpApiKey)
@@ -991,11 +1130,15 @@ export async function fetchFranchiseWatchOrder(
 
   const anilistPromise = isAnime
     ? fetchAniListGraph(details)
-    : Promise.resolve({ nodes: [] as AniListGraphNode[], ok: true });
+    : Promise.resolve({
+        nodes: [] as AniListGraphNode[],
+        blockedRecapTitles: new Set<string>(),
+        ok: true,
+      });
 
   const tmdbSearchQueries = isAnime
     ? Array.from(new Set([origRoot, ruRoot, enRoot].filter(isValidFranchiseRoot))).slice(0, 2)
-    : Array.from(new Set([ruRoot, origRoot].filter(isValidFranchiseRoot))).slice(0, 1);
+    : [];
 
   const tmdbSearchPromise = Promise.all(
     tmdbSearchQueries.map((q) =>
@@ -1015,7 +1158,7 @@ export async function fetchFranchiseWatchOrder(
   if (!anilistResult.ok) allSourcesSucceeded = false;
   if (tmdbSearchResults.some((r) => !r.ok)) allSourcesSucceeded = false;
 
-  // Pool of raw TMDb search candidates (reused when matching AniList/KP items to save requests)
+  // Pool of raw TMDb search candidates (used to resolve AniList/KP nodes without extra calls)
   const rawTmdbPool: MediaItem[] = [];
   const rawTmdbSeen = new Set<string>();
   const addToRawPool = (item: MediaItem) => {
@@ -1026,8 +1169,10 @@ export async function fetchFranchiseWatchOrder(
     }
   };
   addToRawPool(details);
-  for (const part of details.collection?.parts ?? []) {
-    addToRawPool(part);
+  if (hasValidCollection && details.collection) {
+    for (const part of details.collection.parts) {
+      addToRawPool(part);
+    }
   }
   for (const batch of tmdbSearchResults) {
     for (const item of batch.items) {
@@ -1035,54 +1180,7 @@ export async function fetchFranchiseWatchOrder(
     }
   }
 
-  // Apply strict filtered TMDb search matches
-  let addedFromTmdbSearch = false;
-  for (const cand of rawTmdbPool) {
-    if (cand.mediaType === details.mediaType && cand.id === details.id) continue;
-    if (entities.has(`${cand.mediaType}:${cand.id}`)) continue;
-    if (isDocumentaryJunk(cand, details)) continue;
-
-    if (isAnime) {
-      if (!isAnimeMedia(cand)) continue;
-      if (isLowQualityGhost(cand)) continue;
-      const matchesAnyRoot = validRoots.some(
-        (root) =>
-          matchesFranchiseRoot(cand.title, root, false) ||
-          matchesFranchiseRoot(cand.originalTitle, root, false)
-      );
-      if (matchesAnyRoot) {
-        upsertEntity(cand);
-        addedFromTmdbSearch = true;
-      }
-    } else {
-      // Strict non-anime search filter to prevent false positives
-      const isUpcoming = isUnreleasedMedia({ releaseDate: cand.releaseDate });
-      if (!isUpcoming && cand.voteCount < 15) continue;
-      if (!hasSharedGenre(cand, details)) continue;
-      if (
-        details.originalLanguage &&
-        cand.originalLanguage &&
-        cand.originalLanguage !== details.originalLanguage &&
-        cand.originalLanguage !== 'en'
-      ) {
-        continue;
-      }
-      const matchesAnyRoot = validRoots.some(
-        (root) =>
-          matchesFranchiseRoot(cand.title, root, true) ||
-          matchesFranchiseRoot(cand.originalTitle, root, true)
-      );
-      if (matchesAnyRoot) {
-        upsertEntity(cand);
-        addedFromTmdbSearch = true;
-      }
-    }
-  }
-  if (addedFromTmdbSearch) {
-    sources.add('tmdb-search');
-  }
-
-  // 3. Resolve Kinopoisk sequels & prequels to TMDb items
+  // 3. Resolve Kinopoisk direct sequels & prequels (excluding REMAKEs) to TMDb items
   if (kpResult.items.length > 0) {
     const kpToResolve = kpResult.items.slice(0, MAX_KP_TMDB_LOOKUPS);
     let addedFromKp = false;
@@ -1120,7 +1218,8 @@ export async function fetchFranchiseWatchOrder(
         }
 
         if (matched) {
-          upsertEntity(matched, kpItem.relationLabel);
+          if (isAnime && isRecapOrCompilationItem(matched)) return;
+          upsertEntity(matched, kpItem.relationLabel, undefined, kpItem.kpId);
           addedFromKp = true;
         }
       })
@@ -1131,13 +1230,14 @@ export async function fetchFranchiseWatchOrder(
     }
   }
 
-  // 4. Resolve AniList graph nodes & track virtual seasons for TMDb-merged anime (like Jujutsu Kaisen)
+  // 4. Anime resolution:
+  //    - Prefer AniList's curated non-recap graph when available.
+  //    - Fall back to strict TMDb Japanese animation search ONLY if AniList returned no graph.
   const virtualSeasonsByTvId = new Map<number, AniListGraphNode[]>();
 
   if (isAnime && anilistResult.nodes.length > 0) {
     sources.add('anilist');
 
-    // First pass: match AniList nodes against already-known TMDb candidates
     const unmatchedMajorNodes: AniListGraphNode[] = [];
     const matchedTvByAniListId = new Map<number, number>();
 
@@ -1160,12 +1260,9 @@ export async function fetchFranchiseWatchOrder(
       });
 
       if (matched) {
+        if (isRecapOrCompilationItem(matched)) continue;
         const kindOverride: WatchOrderEntryKind | undefined =
-          node.format === 'OVA'
-            ? 'ova'
-            : node.format === 'SPECIAL'
-              ? 'special'
-              : undefined;
+          node.format === 'OVA' ? 'ova' : undefined;
         upsertEntity(matched, node.relationLabel, kindOverride);
         if (matched.mediaType === 'tv') {
           matchedTvByAniListId.set(node.id, matched.id);
@@ -1179,10 +1276,8 @@ export async function fetchFranchiseWatchOrder(
       }
     }
 
-    // Second pass: targeted TMDb search for unmatched movies & distinct-named TV spin-offs/sequels
     const toLookup = unmatchedMajorNodes
       .sort((a, b) => {
-        // Prioritize MOVIE and earliest-dated entries
         if (a.format === 'MOVIE' && b.format !== 'MOVIE') return -1;
         if (a.format !== 'MOVIE' && b.format === 'MOVIE') return 1;
         return (a.startDateIso || '9999').localeCompare(b.startDateIso || '9999');
@@ -1207,7 +1302,7 @@ export async function fetchFranchiseWatchOrder(
             isAnime: true,
             currentDetails: details,
           });
-          if (matched) {
+          if (matched && !isRecapOrCompilationItem(matched)) {
             upsertEntity(matched, node.relationLabel);
             if (matched.mediaType === 'tv') {
               matchedTvByAniListId.set(node.id, matched.id);
@@ -1219,7 +1314,6 @@ export async function fetchFranchiseWatchOrder(
       })
     );
 
-    // Collect AniList main TV sequel chain as virtual seasons for a TMDb TV show whose TMDb seasons are merged
     const mainChainNodes = anilistResult.nodes
       .filter((n) => n.isMainSequelChain && (n.format === 'TV' || n.format === 'TV_SHORT'))
       .sort((a, b) => (a.startDateIso || '9999').localeCompare(b.startDateIso || '9999'));
@@ -1231,21 +1325,127 @@ export async function fetchFranchiseWatchOrder(
         if (tvId !== undefined) resolvedTvIds.add(tvId);
       }
 
-      // If all matched nodes in the main TV chain collapse onto ONE TMDb TV ID
-      // (or only the 1st season matched while subsequent seasons had no separate TMDb TV page)
       if (resolvedTvIds.size === 1) {
         const [singleTvId] = Array.from(resolvedTvIds);
         virtualSeasonsByTvId.set(singleTvId, mainChainNodes);
       }
     }
+  } else if (isAnime) {
+    // Fallback strict TMDb search for anime only when AniList had no match or failed
+    let addedFromTmdbSearch = false;
+    for (const cand of rawTmdbPool) {
+      if (cand.mediaType === details.mediaType && cand.id === details.id) continue;
+      if (entities.has(`${cand.mediaType}:${cand.id}`)) continue;
+      if (isDocumentaryJunk(cand, details)) continue;
+      if (!isAnimeMedia(cand)) continue;
+      if (isLowQualityGhost(cand)) continue;
+      if (isRecapOrCompilationItem(cand)) continue;
+      if (matchesBlockedRecapTitle(cand, anilistResult.blockedRecapTitles)) continue;
+
+      const matchesAnyRoot = validRoots.some(
+        (root) =>
+          matchesFranchiseRoot(cand.title, root, false) ||
+          matchesFranchiseRoot(cand.originalTitle, root, false)
+      );
+      if (matchesAnyRoot) {
+        upsertEntity(cand);
+        addedFromTmdbSearch = true;
+      }
+    }
+    if (addedFromTmdbSearch) {
+      sources.add('tmdb-search');
+    }
+  }
+
+  // 5. Remove unreleased titles, recaps/compilations, and AniList-blocked recaps before availability checks
+  for (const [key, entity] of Array.from(entities.entries())) {
+    if (isEntityUnreleased(entity.item, details)) {
+      entities.delete(key);
+      continue;
+    }
+    if (
+      isAnime &&
+      (isRecapOrCompilationItem(entity.item) ||
+        matchesBlockedRecapTitle(entity.item, anilistResult.blockedRecapTitles))
+    ) {
+      entities.delete(key);
+    }
+  }
+
+  const franchiseTitle =
+    (hasValidCollection ? details.collection?.name : undefined) ||
+    (isValidFranchiseRoot(ruRoot) ? ruRoot : details.title);
+
+  // Early exit before external_ids / RU player availability checks if < 2 candidates remain
+  if (entities.size < 2) {
+    const emptyResult: FranchiseWatchOrder = {
+      franchiseTitle,
+      distinctTitleCount: entities.size,
+      items: [],
+      sources: Array.from(sources),
+      kpChecked: Boolean(kpApiKey && kpId && kpResult.ok),
+      fetchedAt: Date.now(),
+    };
+    if (allSourcesSucceeded) {
+      saveCachedFranchise(cacheKey, emptyResult);
+    }
+    return emptyResult;
+  }
+
+  // 6. Verify real RU player availability for each remaining candidate (so Watch Order never leads to MEDIA NOT FOUND)
+  const candidatesToVerify = Array.from(entities.entries()).slice(0, MAX_PLAYABILITY_CHECKS);
+
+  const resolvedImdbByKey = new Map<string, string | null>();
+  await Promise.all(
+    candidatesToVerify.map(async ([key, entity]) => {
+      if (entity.item.mediaType === details.mediaType && entity.item.id === details.id) {
+        resolvedImdbByKey.set(key, details.imdbId ?? null);
+        return;
+      }
+      if (entity.item.imdbId) {
+        resolvedImdbByKey.set(key, entity.item.imdbId);
+        return;
+      }
+      try {
+        const imdbId = await fetchTmdbImdbId(entity.item.mediaType, entity.item.id);
+        resolvedImdbByKey.set(key, imdbId);
+      } catch {
+        resolvedImdbByKey.set(key, null);
+        allSourcesSucceeded = false;
+      }
+    })
+  );
+
+  // Run RU balancer availability checks sequentially via the shared throttled queue + 7d cache
+  for (const [key, entity] of candidatesToVerify) {
+    const entityImdbId = resolvedImdbByKey.get(key) ?? null;
+    const entityKpId = entity.kpId ?? null;
+    if (!entityImdbId && !entityKpId) {
+      entities.delete(key);
+      continue;
+    }
+
+    const available = await checkRuPlayerAvailability({
+      imdbId: entityImdbId,
+      kpId: entityKpId,
+    });
+    if (available === false) {
+      entities.delete(key);
+    } else if (available === null) {
+      // Transient 429 / network failure: fail-open but do not cache unverified result
+      allSourcesSucceeded = false;
+    }
+  }
+
+  // Drop any excess candidates beyond MAX_PLAYABILITY_CHECKS that were not verified
+  const verifiedKeys = new Set(candidatesToVerify.map(([k]) => k));
+  for (const key of Array.from(entities.keys())) {
+    if (!verifiedKeys.has(key)) {
+      entities.delete(key);
+    }
   }
 
   const distinctTitleCount = entities.size;
-  const franchiseTitle =
-    details.collection?.name ||
-    (isValidFranchiseRoot(ruRoot) ? ruRoot : details.title);
-
-  // Visibility gate: hide Watch Order when fewer than 2 distinct TMDb titles exist
   if (distinctTitleCount < 2) {
     const emptyResult: FranchiseWatchOrder = {
       franchiseTitle,
@@ -1261,7 +1461,7 @@ export async function fetchFranchiseWatchOrder(
     return emptyResult;
   }
 
-  // 5. Fetch seasons for TV entities so seasons can be interleaved chronologically with movies
+  // 7. Fetch seasons for playable TV entities so released seasons interleave chronologically with movies
   const tvEntities = Array.from(entities.values())
     .filter((e) => e.item.mediaType === 'tv')
     .sort((a, b) => {
@@ -1297,7 +1497,7 @@ export async function fetchFranchiseWatchOrder(
     );
   }
 
-  // 6. Build chronological WatchOrderItem list
+  // 8. Build chronological WatchOrderItem list (released & verified watchable items only)
   const watchItems: WatchOrderItem[] = [];
 
   for (const entity of entities.values()) {
@@ -1315,18 +1515,29 @@ export async function fetchFranchiseWatchOrder(
         kind,
         subtitle,
         voteAverage: entity.item.voteAverage,
-        isUpcoming:
-          !entity.item.releaseDate ||
-          isUnreleasedMedia({ releaseDate: entity.item.releaseDate }),
+        isUpcoming: false,
       });
       continue;
     }
 
-    const tmdbSeasons = seasonsByTvId.get(entity.item.id) ?? [];
-    const virtualSeasons = virtualSeasonsByTvId.get(entity.item.id);
+    const rawTmdbSeasons = seasonsByTvId.get(entity.item.id) ?? [];
+    const releasedTmdbSeasons = rawTmdbSeasons.filter((s) => {
+      const airDate = s.airDate?.trim() || (s.seasonNumber === 1 ? entity.item.releaseDate : '');
+      return Boolean(airDate) && !isUnreleasedMedia({ releaseDate: airDate });
+    });
 
-    if (tmdbSeasons.length >= 2 && tmdbSeasons.length <= MAX_EXPANDED_SEASONS) {
-      for (const s of tmdbSeasons) {
+    const rawVirtualSeasons = virtualSeasonsByTvId.get(entity.item.id) ?? [];
+    const releasedVirtualSeasons = rawVirtualSeasons.filter((vSeason, idx) => {
+      if (vSeason.status === 'NOT_YET_RELEASED') return false;
+      const airDate = vSeason.startDateIso || (idx === 0 ? entity.item.releaseDate : '');
+      return Boolean(airDate) && !isUnreleasedMedia({ releaseDate: airDate });
+    });
+
+    if (
+      releasedTmdbSeasons.length >= 2 &&
+      releasedTmdbSeasons.length <= MAX_EXPANDED_SEASONS
+    ) {
+      for (const s of releasedTmdbSeasons) {
         const releaseDate =
           s.airDate?.trim() || (s.seasonNumber === 1 ? entity.item.releaseDate : '');
         const releaseYear = releaseDate ? releaseDate.slice(0, 4) : '';
@@ -1344,11 +1555,11 @@ export async function fetchFranchiseWatchOrder(
           subtitle: buildSeasonSubtitle(entity.item.title, s),
           episodeCount: s.episodeCount > 0 ? s.episodeCount : undefined,
           voteAverage: entity.item.voteAverage,
-          isUpcoming: !releaseDate || isUnreleasedMedia({ releaseDate }),
+          isUpcoming: false,
         });
       }
-    } else if (tmdbSeasons.length <= 1 && virtualSeasons && virtualSeasons.length >= 2) {
-      virtualSeasons.forEach((vSeason, idx) => {
+    } else if (releasedTmdbSeasons.length <= 1 && releasedVirtualSeasons.length >= 2) {
+      releasedVirtualSeasons.forEach((vSeason, idx) => {
         const seasonNum = idx + 1;
         const releaseDate =
           vSeason.startDateIso || (seasonNum === 1 ? entity.item.releaseDate : '');
@@ -1360,8 +1571,6 @@ export async function fetchFranchiseWatchOrder(
         const subtitleParts = ['сезон'];
         if (vSeason.episodes) {
           subtitleParts.push(`${vSeason.episodes} сер.`);
-        } else if (vSeason.status === 'NOT_YET_RELEASED') {
-          subtitleParts.push('анонс');
         }
 
         watchItems.push({
@@ -1378,14 +1587,11 @@ export async function fetchFranchiseWatchOrder(
           subtitle: subtitleParts.join(', '),
           episodeCount: vSeason.episodes ?? undefined,
           voteAverage: entity.item.voteAverage,
-          isUpcoming:
-            vSeason.status === 'NOT_YET_RELEASED' ||
-            !releaseDate ||
-            isUnreleasedMedia({ releaseDate }),
+          isUpcoming: false,
         });
       });
     } else {
-      const { kind, subtitle } = buildEntitySubtitle(entity, tmdbSeasons.length);
+      const { kind, subtitle } = buildEntitySubtitle(entity, releasedTmdbSeasons.length);
       watchItems.push({
         key: `tv:${entity.item.id}`,
         mediaType: 'tv',
@@ -1398,9 +1604,7 @@ export async function fetchFranchiseWatchOrder(
         kind,
         subtitle,
         voteAverage: entity.item.voteAverage,
-        isUpcoming:
-          !entity.item.releaseDate ||
-          isUnreleasedMedia({ releaseDate: entity.item.releaseDate }),
+        isUpcoming: false,
       });
     }
   }

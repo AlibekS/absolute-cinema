@@ -240,12 +240,6 @@ export function WatchOrderSection({
                         Сейчас
                       </span>
                     )}
-
-                    {item.isUpcoming && (
-                      <span className="ml-1.5 inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-300">
-                        Скоро
-                      </span>
-                    )}
                   </div>
 
                   {/* Clickable Watch Status Indicator Dot */}

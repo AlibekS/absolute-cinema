@@ -796,6 +796,47 @@ export async function fetchTvSeasonsSummary(tvId: number): Promise<SeasonSummary
     }));
 }
 
+export interface EpisodeSummary {
+  episodeNumber: number;
+  name: string;
+  overview: string;
+  stillPath: string | null;
+  airDate: string | null;
+  runtime: number | null;
+}
+
+interface TmdbRawEpisode {
+  episode_number: number;
+  name?: string;
+  overview?: string;
+  still_path?: string | null;
+  air_date?: string | null;
+  runtime?: number | null;
+}
+
+/** Список серий сезона (названия и кадры) — для выбора серии на ТВ. */
+export async function fetchTvSeasonEpisodes(
+  tvId: number,
+  seasonNumber: number
+): Promise<EpisodeSummary[]> {
+  const { tmdbApiKey } = getEffectiveApiKeys();
+  if (!tmdbApiKey || !Number.isFinite(tvId) || tvId <= 0 || seasonNumber < 0) return [];
+
+  const data = await tmdbFetch<{ episodes?: TmdbRawEpisode[] }>(
+    `/tv/${tvId}/season/${seasonNumber}`
+  );
+  return (data.episodes ?? [])
+    .filter((ep) => Number.isInteger(ep.episode_number) && ep.episode_number > 0)
+    .map((ep) => ({
+      episodeNumber: ep.episode_number,
+      name: ep.name?.trim() || `Серия ${ep.episode_number}`,
+      overview: ep.overview?.trim() || '',
+      stillPath: ep.still_path ?? null,
+      airDate: ep.air_date ?? null,
+      runtime: typeof ep.runtime === 'number' && ep.runtime > 0 ? ep.runtime : null,
+    }));
+}
+
 export async function fetchTmdbImdbId(
   mediaType: MediaType,
   id: number

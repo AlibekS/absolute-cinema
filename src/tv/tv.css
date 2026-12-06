@@ -1,0 +1,1193 @@
+/*
+ * Absolute Cinema — интерфейс для Samsung TV (Tizen 5.5 ≈ Chromium 69).
+ *
+ * Обычный CSS без Tailwind: так проще держать совместимость со старым движком.
+ * НЕ использовать: flex `gap`, `inset`, `aspect-ratio`, `backdrop-filter`,
+ * `clamp()`, `:focus-visible` — в Chromium 69 их нет.
+ *
+ * Все размеры в rem: 1rem = 1/120 ширины экрана (16px на 1920×1080),
+ * поэтому интерфейс одинаково выглядит на ТВ и в окне браузера при отладке.
+ */
+
+:root {
+  --bg: #0b0d12;
+  --surface: #171c28;
+  --surface-2: #222838;
+  --text: #ffffff;
+  --muted: rgba(255, 255, 255, 0.62);
+  --dim: rgba(255, 255, 255, 0.4);
+  --accent: #e53935;
+  --accent-soft: rgba(229, 57, 53, 0.22);
+  --good: #1e9e4f;
+  --mid: #4b5563;
+  --bad: #d32f2f;
+  --none: #2f3542;
+  --edge: 8.5rem;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+html {
+  font-size: calc(100vw / 120);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Inter', 'Samsung One', 'Roboto', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+/*
+ * Навигация пультом считает позиции блоков. Чтобы стрелка «влево» с первой
+ * карточки попадала в меню, область контента начинается правее свёрнутого меню,
+ * а экраны внутри неё сдвинуты обратно — визуально ничего не меняется.
+ */
+.tv-app.has-sidebar > .tv-content {
+  left: 7.5rem;
+  overflow: visible;
+}
+
+.tv-app.has-sidebar > .tv-content > .tv-screen {
+  left: -7.5rem;
+}
+
+.tv-app,
+.tv-content,
+.tv-screen {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ */
+/* Боковое меню                                                        */
+/* ------------------------------------------------------------------ */
+
+.tv-nav {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: 7rem;
+  padding: 2.5rem 0;
+  background: linear-gradient(90deg, rgba(11, 13, 18, 0.96) 0%, rgba(11, 13, 18, 0.7) 70%, rgba(11, 13, 18, 0) 100%);
+  transition: width 0.22s var(--ease), background 0.22s var(--ease);
+  overflow: hidden;
+}
+
+.tv-nav.is-expanded {
+  width: 22rem;
+  background: linear-gradient(90deg, rgba(11, 13, 18, 0.99) 0%, rgba(11, 13, 18, 0.97) 70%, rgba(11, 13, 18, 0) 100%);
+}
+
+.tv-nav__logo {
+  display: flex;
+  align-items: center;
+  height: 3.5rem;
+  margin: 0 0 3rem 1.75rem;
+  white-space: nowrap;
+}
+
+.tv-nav__logo-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1rem;
+  background: var(--accent);
+  color: #fff;
+}
+
+.tv-nav__logo-mark svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.tv-nav__logo-text {
+  margin-left: 1rem;
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 1.5rem;
+  font-weight: 800;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.tv-nav__logo-text b {
+  color: var(--accent);
+  margin-left: 0.3rem;
+}
+
+.tv-nav.is-expanded .tv-nav__logo-text {
+  opacity: 1;
+}
+
+.tv-nav__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 4rem;
+  margin: 0 1.25rem 0.75rem;
+  padding: 0 1.125rem;
+  border-radius: 1rem;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tv-nav__icon {
+  display: flex;
+  flex-shrink: 0;
+  width: 2.25rem;
+  justify-content: center;
+}
+
+.tv-nav__icon svg {
+  width: 1.875rem;
+  height: 1.875rem;
+}
+
+.tv-nav__label {
+  margin-left: 1.25rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.tv-nav.is-expanded .tv-nav__label {
+  opacity: 1;
+}
+
+.tv-nav__item.is-active {
+  color: #fff;
+}
+
+.tv-nav__item.is-active::before {
+  content: '';
+  position: absolute;
+  left: -1.25rem;
+  top: 1rem;
+  bottom: 1rem;
+  width: 0.3rem;
+  border-radius: 0 0.3rem 0.3rem 0;
+  background: var(--accent);
+}
+
+.tv-nav__item.is-focused {
+  background: #fff;
+  color: var(--bg);
+}
+
+/* ------------------------------------------------------------------ */
+/* Фон и шапка с описанием                                            */
+/* ------------------------------------------------------------------ */
+
+.tv-backdrop {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  background: var(--bg);
+}
+
+.tv-backdrop__layer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 78%;
+  height: 78%;
+  background-size: cover;
+  background-position: center top;
+  opacity: 0;
+  transition: opacity 0.7s var(--ease);
+}
+
+.tv-backdrop--details .tv-backdrop__layer {
+  width: 100%;
+  height: 100%;
+}
+
+.tv-backdrop__layer.is-visible {
+  opacity: 1;
+}
+
+.tv-backdrop__shade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background:
+    linear-gradient(90deg, var(--bg) 0%, var(--bg) 22%, rgba(11, 13, 18, 0.75) 40%, rgba(11, 13, 18, 0.1) 70%, rgba(11, 13, 18, 0) 100%),
+    linear-gradient(0deg, var(--bg) 0%, var(--bg) 22%, rgba(11, 13, 18, 0.6) 40%, rgba(11, 13, 18, 0) 62%);
+}
+
+.tv-backdrop--details .tv-backdrop__shade {
+  background:
+    linear-gradient(90deg, var(--bg) 0%, rgba(11, 13, 18, 0.94) 30%, rgba(11, 13, 18, 0.55) 58%, rgba(11, 13, 18, 0.15) 100%),
+    linear-gradient(0deg, var(--bg) 0%, rgba(11, 13, 18, 0.7) 30%, rgba(11, 13, 18, 0) 60%);
+}
+
+.tv-info {
+  position: absolute;
+  top: 4.5rem;
+  left: var(--edge);
+  z-index: 2;
+  width: 58rem;
+  animation: tv-fade-in 0.35s var(--ease);
+}
+
+.tv-info__eyebrow {
+  margin-bottom: 0.75rem;
+  color: var(--accent);
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.tv-info__title {
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 3.75rem;
+  font-weight: 800;
+  line-height: 1.08;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, 0.5);
+}
+
+.tv-info__overview,
+.tv-info__note {
+  max-width: 52rem;
+  margin-top: 1.25rem;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 1.375rem;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.tv-info__note {
+  color: #fff;
+  font-weight: 600;
+}
+
+.tv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 1rem;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 1.375rem;
+}
+
+.tv-meta__part {
+  display: inline-flex;
+  align-items: center;
+}
+
+.tv-meta__part + .tv-meta__part::before {
+  content: '•';
+  margin: 0 0.75rem;
+  color: var(--dim);
+}
+
+.tv-rating {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.5rem;
+  background: var(--none);
+  color: #fff;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.tv-rating__src {
+  margin-right: 0.4rem;
+  font-size: 0.85em;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.tv-rating--good {
+  background: var(--good);
+}
+
+.tv-rating--mid {
+  background: var(--mid);
+}
+
+.tv-rating--bad {
+  background: var(--bad);
+}
+
+.tv-rating--none {
+  background: var(--none);
+  color: var(--muted);
+}
+
+.tv-age {
+  padding: 0 0.5rem;
+  border: 0.125rem solid rgba(255, 255, 255, 0.6);
+  border-radius: 0.4rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.tv-demo-badge {
+  position: absolute;
+  top: 2rem;
+  right: 3rem;
+  z-index: 5;
+  padding: 0.5rem 1rem;
+  border: 0.125rem solid var(--accent);
+  border-radius: 0.75rem;
+  background: var(--accent-soft);
+  font-size: 1.125rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Вертикальная прокрутка                                              */
+/* ------------------------------------------------------------------ */
+
+.tv-scroll-viewport {
+  position: relative;
+  overflow: hidden;
+}
+
+.tv-scroll-inner {
+  position: relative;
+  transition: transform 0.32s var(--ease);
+  will-change: transform;
+}
+
+.tv-home__rows {
+  position: absolute;
+  top: 28rem;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  padding-top: 1.5rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ряды и карточки                                                     */
+/* ------------------------------------------------------------------ */
+
+.tv-row {
+  padding: 0 0 2.25rem var(--edge);
+}
+
+.tv-row__title {
+  display: flex;
+  align-items: baseline;
+  height: 2.5rem;
+  margin-bottom: 1rem;
+  color: rgba(255, 255, 255, 0.78);
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 1.75rem;
+  font-weight: 700;
+  transition: color 0.2s;
+}
+
+.tv-row.has-focus > .tv-row__title {
+  color: #fff;
+}
+
+.tv-row__subtitle {
+  margin-left: 1rem;
+  color: var(--dim);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.tv-row__viewport {
+  position: relative;
+}
+
+.tv-row__track {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  transition: transform 0.3s var(--ease);
+  will-change: transform;
+}
+
+.tv-row--actions,
+.tv-row--actions.tv-row {
+  padding: 0;
+}
+
+.tv-row--chips > .tv-row__title {
+  height: 2rem;
+  margin-bottom: 0.75rem;
+  font-size: 1.375rem;
+}
+
+.tv-row--chips {
+  padding-bottom: 1.75rem;
+}
+
+.tv-card {
+  position: relative;
+  flex-shrink: 0;
+  width: 13.5rem;
+  margin-right: 1.5rem;
+}
+
+.tv-card--wide {
+  width: 25rem;
+}
+
+.tv-card--episode {
+  width: 24rem;
+}
+
+.tv-card__frame {
+  position: relative;
+  height: 20.25rem;
+  border-radius: 0.875rem;
+  overflow: hidden;
+  background: var(--surface);
+  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+
+.tv-card--wide .tv-card__frame {
+  height: 14.0625rem;
+}
+
+.tv-card--episode .tv-card__frame {
+  height: 13.5rem;
+}
+
+.tv-card__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tv-card__placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 1rem;
+  background: linear-gradient(160deg, var(--surface-2), var(--surface));
+  color: var(--muted);
+  font-size: 1.25rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.tv-card.is-focused .tv-card__frame {
+  transform: scale(1.08);
+  box-shadow:
+    0 0 0 0.25rem #fff,
+    0 1.25rem 2.5rem rgba(0, 0, 0, 0.65);
+}
+
+.tv-card.is-active .tv-card__frame {
+  box-shadow: 0 0 0 0.2rem var(--accent);
+}
+
+.tv-card.is-active.is-focused .tv-card__frame {
+  box-shadow:
+    0 0 0 0.25rem #fff,
+    0 1.25rem 2.5rem rgba(0, 0, 0, 0.65);
+}
+
+.tv-card__badge {
+  position: absolute;
+  top: 0.625rem;
+  left: 0.625rem;
+  font-size: 1rem;
+}
+
+.tv-card__label {
+  position: absolute;
+  bottom: 0.625rem;
+  left: 0.625rem;
+  max-width: 90%;
+  padding: 0.2rem 0.6rem;
+  border-radius: 0.5rem;
+  background: var(--accent);
+  font-size: 1rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-card__progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 0.3rem;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.tv-card__progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.tv-card__caption {
+  margin-top: 0.875rem;
+  transition: transform 0.2s var(--ease);
+}
+
+.tv-card.is-focused .tv-card__caption {
+  transform: translateY(0.6rem);
+}
+
+.tv-card__title {
+  overflow: hidden;
+  font-size: 1.25rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tv-card__sub {
+  margin-top: 0.25rem;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 1.0625rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tv-row--skeleton .tv-row__title {
+  width: 16rem;
+}
+
+.tv-skeleton {
+  background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 50%, var(--surface) 100%);
+  background-size: 200% 100%;
+  animation: tv-shimmer 1.4s linear infinite;
+}
+
+.tv-skeleton--text {
+  border-radius: 0.5rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Кнопки                                                              */
+/* ------------------------------------------------------------------ */
+
+.tv-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 4.25rem;
+  margin-right: 1rem;
+  padding: 0 2rem;
+  border-radius: 0.875rem;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 1.5rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform 0.15s var(--ease), background 0.15s, color 0.15s;
+}
+
+.tv-btn__icon {
+  display: flex;
+  align-items: center;
+}
+
+.tv-btn__icon svg {
+  width: 1.875rem;
+  height: 1.875rem;
+}
+
+.tv-btn__icon + .tv-btn__label {
+  margin-left: 0.75rem;
+}
+
+.tv-btn__hint {
+  margin-left: 0.6rem;
+  color: var(--dim);
+  font-size: 0.8em;
+  font-weight: 500;
+}
+
+.tv-btn--primary {
+  background: var(--accent);
+}
+
+.tv-btn.is-active {
+  background: var(--accent-soft);
+  color: #fff;
+}
+
+.tv-btn--chip.is-active {
+  box-shadow: inset 0 0 0 0.15rem var(--accent);
+}
+
+.tv-btn.is-focused {
+  background: #fff;
+  color: var(--bg);
+  transform: scale(1.06);
+  box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.5);
+}
+
+.tv-btn.is-focused .tv-btn__hint {
+  color: rgba(11, 13, 18, 0.55);
+}
+
+.tv-btn.is-disabled {
+  opacity: 0.35;
+}
+
+.tv-btn--chip {
+  height: 3.5rem;
+  padding: 0 1.5rem;
+  border-radius: 1.75rem;
+  font-size: 1.25rem;
+}
+
+.tv-btn--square {
+  min-width: 3.5rem;
+  padding: 0 1rem;
+}
+
+.tv-btn--key {
+  width: 4.5rem;
+  height: 4.5rem;
+  margin: 0;
+  padding: 0;
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 1.75rem;
+  text-transform: lowercase;
+}
+
+.tv-btn--key .tv-btn__icon + .tv-btn__label {
+  margin-left: 0.4rem;
+  font-size: 1.125rem;
+  text-transform: uppercase;
+}
+
+.tv-btn--wide {
+  width: auto;
+  grid-column: span 2;
+}
+
+/* ------------------------------------------------------------------ */
+/* Карточка тайтла                                                     */
+/* ------------------------------------------------------------------ */
+
+.tv-details__scroll {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+}
+
+.tv-details .tv-row {
+  padding-left: 7rem;
+}
+
+.tv-details .tv-row--actions {
+  padding-left: 0;
+}
+
+.tv-details__hero {
+  width: 70rem;
+  min-height: 46rem;
+  padding: 5rem 0 3rem 7rem;
+}
+
+.tv-details__title {
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 4.25rem;
+  font-weight: 800;
+  line-height: 1.05;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-shadow: 0 0.25rem 1.5rem rgba(0, 0, 0, 0.5);
+}
+
+.tv-details__original {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 1.5rem;
+}
+
+.tv-details__ratings {
+  display: flex;
+  margin-top: 1.5rem;
+}
+
+.tv-details__ratings .tv-rating {
+  margin-right: 0.75rem;
+  padding: 0.4rem 0.85rem;
+  font-size: 1.375rem;
+}
+
+.tv-details__overview {
+  max-width: 60rem;
+  margin-top: 1.5rem;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 1.375rem;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.tv-details__people {
+  margin-top: 1.25rem;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 1.25rem;
+  line-height: 1.6;
+}
+
+.tv-details__people span {
+  color: var(--dim);
+}
+
+.tv-details__notice {
+  display: inline-block;
+  margin-top: 1.5rem;
+  padding: 0.75rem 1.25rem;
+  border-radius: 0.75rem;
+  background: var(--accent-soft);
+  font-size: 1.25rem;
+}
+
+.tv-details__hero .tv-row--actions {
+  margin-top: 2.5rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Поиск                                                               */
+/* ------------------------------------------------------------------ */
+
+.tv-search__keyboard {
+  position: absolute;
+  top: 4rem;
+  left: var(--edge);
+  z-index: 3;
+  width: 31rem;
+}
+
+.tv-search__field {
+  display: flex;
+  align-items: center;
+  min-height: 4.5rem;
+  margin-bottom: 1.75rem;
+  padding: 0 0.25rem;
+  overflow: hidden;
+  border-bottom: 0.15rem solid rgba(255, 255, 255, 0.3);
+  font-size: 2rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tv-search__field.is-empty {
+  color: var(--dim);
+}
+
+.tv-search__caret {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.2rem;
+  height: 2.25rem;
+  margin-left: 0.2rem;
+  background: var(--accent);
+  animation: tv-blink 1s steps(1) infinite;
+}
+
+.tv-keyboard {
+  display: grid;
+  grid-template-columns: repeat(6, 4.5rem);
+  grid-gap: 0.75rem;
+}
+
+.tv-search__scroll {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 44rem;
+}
+
+.tv-search__results {
+  padding: 4rem 3rem 4rem 0;
+}
+
+.tv-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 13rem);
+  grid-gap: 2.75rem 1.75rem;
+}
+
+.tv-grid .tv-card {
+  width: 13rem;
+  margin: 0;
+}
+
+.tv-grid .tv-card__frame {
+  height: 19.5rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* «Моё»                                                               */
+/* ------------------------------------------------------------------ */
+
+.tv-page-header {
+  padding: 4rem 0 2.5rem var(--edge);
+}
+
+.tv-page-header h1 {
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 3.25rem;
+  font-weight: 800;
+}
+
+.tv-page-header p {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 1.375rem;
+}
+
+.tv-library__rows {
+  position: absolute;
+  top: 13rem;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding-top: 1rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Плеер                                                               */
+/* ------------------------------------------------------------------ */
+
+.tv-player {
+  background: #000;
+}
+
+.tv-player__frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+}
+
+.tv-player__surface {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.tv-player__controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-bottom: 2rem;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.82) 45%, rgba(0, 0, 0, 0.25) 75%, rgba(0, 0, 0, 0) 100%);
+  animation: tv-fade-in 0.2s var(--ease);
+}
+
+.tv-player__heading {
+  padding: 0 5rem 1.75rem;
+}
+
+.tv-player__title {
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 2.75rem;
+  font-weight: 800;
+}
+
+.tv-player__subtitle {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 1.375rem;
+}
+
+.tv-player__rows {
+  height: 28rem;
+  -webkit-mask-image: linear-gradient(180deg, #000 85%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 85%, transparent 100%);
+}
+
+.tv-player .tv-row {
+  padding-left: 5rem;
+}
+
+.tv-player .tv-row--actions {
+  padding: 0 0 2rem 5rem;
+}
+
+.tv-player__tip {
+  padding: 0.5rem 5rem 0;
+  color: var(--muted);
+  font-size: 1.125rem;
+}
+
+.tv-player__status {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 20rem;
+  color: var(--muted);
+  font-size: 1.75rem;
+  text-align: center;
+}
+
+.tv-player__status .tv-spinner {
+  margin-bottom: 1.5rem;
+}
+
+.tv-player__osd {
+  position: absolute;
+  top: 3rem;
+  right: 4rem;
+  z-index: 5;
+  max-width: 50rem;
+  padding: 1rem 1.5rem;
+  border-radius: 1rem;
+  background: rgba(0, 0, 0, 0.78);
+  font-size: 1.5rem;
+  font-weight: 600;
+  animation: tv-fade-in 0.15s var(--ease);
+}
+
+.tv-player__direct {
+  position: absolute;
+  top: 2.5rem;
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  border-radius: 2rem;
+  background: rgba(0, 0, 0, 0.72);
+  font-size: 1.25rem;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.tv-player__direct svg {
+  width: 1.625rem;
+  height: 1.625rem;
+  margin-right: 0.75rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Трейлер, диалоги, состояния                                         */
+/* ------------------------------------------------------------------ */
+
+.tv-trailer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  background: #000;
+}
+
+.tv-trailer__frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.tv-trailer__bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2rem 3rem;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+}
+
+.tv-trailer__name {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.tv-dialog {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  animation: tv-fade-in 0.2s var(--ease);
+}
+
+.tv-dialog__box {
+  min-width: 42rem;
+  padding: 3rem 3.5rem;
+  border-radius: 1.5rem;
+  background: var(--surface);
+  box-shadow: 0 2rem 5rem rgba(0, 0, 0, 0.6);
+  text-align: center;
+}
+
+.tv-dialog__title {
+  font-family: 'Manrope', 'Inter', sans-serif;
+  font-size: 2.25rem;
+  font-weight: 800;
+}
+
+.tv-dialog__text {
+  margin-top: 1rem;
+  color: var(--muted);
+  font-size: 1.375rem;
+}
+
+.tv-dialog__actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 2.25rem;
+}
+
+.tv-dialog__actions .tv-btn {
+  min-width: 13rem;
+  margin: 0 0.6rem;
+}
+
+.tv-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tv-empty {
+  padding: 2rem var(--edge);
+  color: var(--muted);
+  font-size: 1.5rem;
+  line-height: 1.5;
+}
+
+.tv-empty p {
+  max-width: 60rem;
+  margin-bottom: 1.75rem;
+}
+
+.tv-spinner {
+  width: 4rem;
+  height: 4rem;
+  border: 0.35rem solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tv-spin 0.9s linear infinite;
+}
+
+@keyframes tv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tv-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes tv-blink {
+  50% {
+    opacity: 0;
+  }
+}

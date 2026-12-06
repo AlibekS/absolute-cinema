@@ -30,3 +30,8 @@ dist-ssr
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# Tizen (Samsung TV) package build output
+dist-tizen/
+*.wgt
+.sign/

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem } from '../types/media';
-import { fetchHomePageData, selectHeroItems } from './tmdb';
+import { fetchHomePageData, fetchRandomRecommendation, getMediaKey, selectHeroItems } from './tmdb';
 
 function makeItem(id: number, patch: Partial<MediaItem> = {}): MediaItem {
   return {
@@ -264,5 +264,63 @@ describe('fetchHomePageData', () => {
 
     expect(discoverPages).toEqual(['1', '2']);
     expect(data.digitalReleases.map((i) => i.id)).toEqual([10, 20]);
+  });
+});
+
+describe('fetchRandomRecommendation', () => {
+  function stubDiscover(totalPages: number, perPage: number) {
+    vi.stubEnv('VITE_TMDB_API_KEY', 'test-tmdb-key');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const page = Number(new URL(url).searchParams.get('page') ?? '1');
+        return new Response(
+          JSON.stringify({
+            page,
+            total_pages: totalPages,
+            total_results: totalPages * perPage,
+            results: Array.from({ length: perPage }, (_, i) => ({
+              id: page * 100 + i,
+              title: `Фильм ${page}-${i}`,
+              original_title: `Movie ${page}-${i}`,
+              overview: 'Описание',
+              poster_path: '/p.jpg',
+              backdrop_path: '/b.jpg',
+              release_date: '2025-01-01',
+              vote_average: 7.5,
+              vote_count: 500,
+              genre_ids: [28],
+            })),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+  }
+
+  it('never repeats a title within a session and returns null once every option was shown', async () => {
+    stubDiscover(3, 4);
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const picked = await fetchRandomRecommendation({
+        category: 'movie',
+        genreId: null,
+        minRating: 7,
+        excludeKeys: seen,
+      });
+      expect(picked).not.toBeNull();
+      const key = getMediaKey(picked!);
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+    }
+    expect(seen.size).toBe(12);
+
+    const exhausted = await fetchRandomRecommendation({
+      category: 'movie',
+      genreId: null,
+      minRating: 7,
+      excludeKeys: seen,
+    });
+    expect(exhausted).toBeNull();
   });
 });

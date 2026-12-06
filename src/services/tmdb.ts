@@ -958,10 +958,32 @@ export async function fetchMediaDetails(
   return { details, isDemoMode: false };
 }
 
+export const RANDOM_RECOMMENDATION_MAX_PAGES = 15;
+
+export function getMediaKey(item: Pick<MediaItem, 'mediaType' | 'id'>): string {
+  return `${item.mediaType}:${item.id}`;
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Picks a random title matching the criteria. Titles whose key
+ * (see getMediaKey) is in `excludeKeys` are never returned, so a caller can
+ * guarantee no repeats within one session. Pages are scanned in random order
+ * until an unseen title is found; null means nothing (new) matches.
+ */
 export async function fetchRandomRecommendation(params: {
   category: 'movie' | 'tv' | 'anime';
   genreId: number | null;
   minRating: number;
+  excludeKeys?: ReadonlySet<string>;
 }): Promise<MediaItem | null> {
   const filters: CatalogFilters = {
     category: params.category,
@@ -971,21 +993,32 @@ export async function fetchRandomRecommendation(params: {
     minRating: params.minRating,
     sortBy: 'popularity.desc',
   };
+  const exclude = params.excludeKeys ?? new Set<string>();
+  const pickFrom = (items: MediaItem[]): MediaItem | null => {
+    const fresh = items.filter((item) => !exclude.has(getMediaKey(item)));
+    if (fresh.length === 0) return null;
+    return fresh[Math.floor(Math.random() * fresh.length)] ?? null;
+  };
 
   const firstPage = await fetchCatalogPage(filters, 1);
   if (firstPage.items.length === 0) return null;
-
-  let pool = firstPage.items;
-  if (!firstPage.isDemoMode && firstPage.totalPages > 1) {
-    const randomPage = Math.floor(Math.random() * Math.min(firstPage.totalPages, 8)) + 1;
-    if (randomPage > 1) {
-      const next = await fetchCatalogPage(filters, randomPage);
-      if (next.items.length > 0) {
-        pool = next.items;
-      }
-    }
+  if (firstPage.isDemoMode || firstPage.totalPages <= 1) {
+    return pickFrom(firstPage.items);
   }
 
-  const randomIndex = Math.floor(Math.random() * pool.length);
-  return pool[randomIndex] ?? null;
+  const pageCount = Math.min(firstPage.totalPages, RANDOM_RECOMMENDATION_MAX_PAGES);
+  const pages = shuffle(Array.from({ length: pageCount }, (_, i) => i + 1));
+  for (const page of pages) {
+    let items = firstPage.items;
+    if (page !== 1) {
+      try {
+        items = (await fetchCatalogPage(filters, page)).items;
+      } catch {
+        continue;
+      }
+    }
+    const picked = pickFrom(items);
+    if (picked) return picked;
+  }
+  return null;
 }

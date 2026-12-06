@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Film, Play, RefreshCw, Shuffle, Star, X } from 'lucide-react';
 import { FILTER_GENRES } from '../config/genres';
-import { fetchRandomRecommendation, getPosterUrl } from '../services/tmdb';
+import { fetchRandomRecommendation, getMediaKey, getPosterUrl } from '../services/tmdb';
 import { useUserStore } from '../store/useUserStore';
 import type { MediaItem } from '../types/media';
 import { formatRating, getRatingBadgeClasses } from '../utils/rating';
@@ -18,6 +18,14 @@ export function RandomizerModal() {
   const [result, setResult] = useState<MediaItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Titles already suggested since the modal was opened: no repeats within one session.
+  const seenKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (isOpen) {
+      seenKeysRef.current = new Set();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -25,11 +33,23 @@ export function RandomizerModal() {
     setLoading(true);
     setError(null);
     try {
-      const picked = await fetchRandomRecommendation({ category, genreId, minRating });
+      const seen = seenKeysRef.current;
+      if (result) seen.add(getMediaKey(result));
+      const picked = await fetchRandomRecommendation({
+        category,
+        genreId,
+        minRating,
+        excludeKeys: seen,
+      });
       if (!picked) {
-        setError('По заданным критериям ничего не нашлось. Попробуйте снизить минимальный рейтинг.');
+        setError(
+          seen.size > 0
+            ? 'Новых вариантов по этим критериям больше нет. Попробуйте сменить жанр или снизить минимальный рейтинг.'
+            : 'По заданным критериям ничего не нашлось. Попробуйте снизить минимальный рейтинг.'
+        );
         setResult(null);
       } else {
+        seen.add(getMediaKey(picked));
         setResult(picked);
       }
     } catch {

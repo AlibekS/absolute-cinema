@@ -825,7 +825,9 @@ export function VideoPlayer({
               <a
                 href={embedUrl}
                 target="_blank"
-                rel="noopener noreferrer"
+                // Keep the Referer: Alloha and other RU balancers answer "content not found" without it
+                rel="noopener"
+                referrerPolicy="origin"
                 title="Открыть источник в новой вкладке"
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0D12] px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
               >

@@ -10,6 +10,14 @@ import type {
   SeasonSummary,
   VideoTrailer,
 } from '../types/media';
+import {
+  bestTitleSimilarity,
+  normalizeSearchText,
+  significantWords,
+  stemmedQuery,
+  swapKeyboardLayout,
+  yoVariants,
+} from './searchFuzzy';
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
@@ -566,22 +574,217 @@ export async function fetchPersonFilmography(
   };
 }
 
+type TmdbRawMultiResult = TmdbRawItem & TmdbRawPerson;
+
+/** A title or person counts as found when it matches the query at least this well (0…1). */
+const SEARCH_MIN_SIMILARITY = 0.62;
+/** Results this close to the query need no extra typo-tolerant requests. */
+const SEARCH_GOOD_SIMILARITY = 0.9;
+const SEARCH_PERSON_MIN_SIMILARITY = 0.75;
+
+function toPersonSummary(p: TmdbRawPerson): PersonSummary {
+  return {
+    id: p.id,
+    name: p.name!,
+    profilePath: p.profile_path ?? null,
+    knownForDepartment: translateDepartment(p.known_for_department),
+    knownForTitles: (p.known_for ?? [])
+      .map((k) => k.title || k.name || '')
+      .filter(Boolean)
+      .slice(0, 3),
+  };
+}
+
+function isMediaResult(raw: TmdbRawMultiResult): boolean {
+  return raw.media_type === 'movie' || raw.media_type === 'tv';
+}
+
+function isPersonResult(raw: TmdbRawMultiResult): boolean {
+  return raw.media_type === 'person' && Boolean(raw.name);
+}
+
+function similarityToQuery(query: string, raw: TmdbRawMultiResult): number {
+  if (raw.media_type === 'person') return bestTitleSimilarity(query, [raw.name]);
+  return bestTitleSimilarity(query, [raw.title, raw.name, raw.original_title, raw.original_name]);
+}
+
+interface SearchCandidate {
+  raw: TmdbRawMultiResult;
+  score: number;
+  fromPrimary: boolean;
+  order: number;
+}
+
+function searchRank(candidate: SearchCandidate): number {
+  // Among equally close titles, prefer the ones people actually watch.
+  const votes = candidate.raw.vote_count ?? 0;
+  return candidate.score + Math.min(0.08, Math.log10(1 + votes) * 0.02);
+}
+
+interface KpKeywordFilm {
+  nameRu?: string;
+  nameEn?: string;
+  year?: string;
+}
+
+/**
+ * Kinopoisk's own search forgives typos far better than TMDb, so for queries nothing else could
+ * make sense of we ask it what the user probably meant and look that title up on TMDb.
+ */
+async function fetchKinopoiskKeywordGuesses(query: string, apiKey: string): Promise<KpKeywordFilm[]> {
+  try {
+    const res = await fetch(
+      `https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword?keyword=${encodeURIComponent(
+        query
+      )}&page=1`,
+      { headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' } }
+    );
+    if (!res.ok) return [];
+    const payload = (await res.json()) as { films?: KpKeywordFilm[] };
+    return (payload.films ?? []).filter((f) => f.nameRu?.trim() || f.nameEn?.trim()).slice(0, 2);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Typo-tolerant search: when TMDb finds nothing close to the query, retries it with likely
+ * spellings («е» → «ё», switched keyboard layout, cut word endings, single words, Kinopoisk's
+ * guess) and ranks everything found by how close it is to what the user typed.
+ * Returns null when the retries found nothing better than the plain TMDb search.
+ */
+async function fuzzySearchMulti(
+  query: string,
+  primary: TmdbRawMultiResult[]
+): Promise<{ media: TmdbRawMultiResult[]; people: TmdbRawMultiResult[] } | null> {
+  const pool = new Map<string, SearchCandidate>();
+  const swapped = swapKeyboardLayout(query);
+  // Titles found through the switched layout are compared with what the user meant to type.
+  const intendedQueries = swapped ? [query, swapped] : [query];
+  const queryKey = (q: string) => q.toLowerCase().replace(/\s+/g, ' ').trim();
+  const triedQueries = new Set<string>([queryKey(query)]);
+  let order = 0;
+
+  const add = (results: TmdbRawMultiResult[], fromPrimary: boolean, score?: (raw: TmdbRawMultiResult) => number) => {
+    for (const raw of results) {
+      if (!isMediaResult(raw) && !isPersonResult(raw)) continue;
+      const key = `${raw.media_type}:${raw.id}`;
+      const value = Math.max(...intendedQueries.map((q) => similarityToQuery(q, raw)), score?.(raw) ?? 0);
+      const existing = pool.get(key);
+      if (existing) {
+        existing.score = Math.max(existing.score, value);
+        existing.fromPrimary = existing.fromPrimary || fromPrimary;
+      } else {
+        pool.set(key, { raw, score: value, fromPrimary, order: order++ });
+      }
+    }
+  };
+
+  const bestScore = () => {
+    let best = 0;
+    for (const candidate of pool.values()) best = Math.max(best, candidate.score);
+    return best;
+  };
+
+  const runQueries = async (
+    queries: (string | null | undefined)[],
+    score?: (raw: TmdbRawMultiResult, index: number) => number
+  ) => {
+    const fresh: string[] = [];
+    for (const q of queries) {
+      const trimmed = q?.trim();
+      if (!trimmed) continue;
+      const key = queryKey(trimmed);
+      if (triedQueries.has(key)) continue;
+      triedQueries.add(key);
+      fresh.push(trimmed);
+    }
+    const responses = await Promise.allSettled(
+      fresh.map((q) =>
+        tmdbFetch<TmdbPagedResponse<TmdbRawMultiResult>>('/search/multi', {
+          query: q,
+          page: 1,
+          include_adult: false,
+        })
+      )
+    );
+    responses.forEach((response, index) => {
+      if (response.status === 'fulfilled') {
+        add(response.value.results ?? [], false, score ? (raw) => score(raw, index) : undefined);
+      }
+    });
+  };
+
+  add(primary, true);
+
+  // Only one of the query and its layout swap is Cyrillic, so this stays within a few requests.
+  await runQueries([...yoVariants(query, 5), swapped, ...(swapped ? yoVariants(swapped, 5) : [])]);
+
+  if (bestScore() < SEARCH_GOOD_SIMILARITY) {
+    await runQueries([
+      stemmedQuery(query),
+      swapped ? stemmedQuery(swapped) : null,
+      ...significantWords(query, 2),
+    ]);
+  }
+
+  const { kpApiKey } = getEffectiveApiKeys();
+  if (bestScore() < 0.75 && kpApiKey) {
+    const guesses = await fetchKinopoiskKeywordGuesses(query, kpApiKey);
+    if (guesses.length) {
+      await runQueries(
+        guesses.map((g) => g.nameRu?.trim() || g.nameEn?.trim()),
+        (raw, index) => {
+          const guess = guesses[index];
+          if (!guess || !isMediaResult(raw)) return 0;
+          const names = [raw.title, raw.name, raw.original_title, raw.original_name];
+          const nameMatch = Math.max(
+            guess.nameRu ? bestTitleSimilarity(guess.nameRu, names) : 0,
+            guess.nameEn ? bestTitleSimilarity(guess.nameEn, names) : 0
+          );
+          const year = (raw.release_date || raw.first_air_date || '').slice(0, 4);
+          const guessYear = Number.parseInt(guess.year ?? '', 10);
+          const yearMatches = !guessYear || !year || Math.abs(Number(year) - guessYear) <= 1;
+          // Kinopoisk is confident about what the user meant; trust it a bit less than a direct hit.
+          return nameMatch >= 0.95 && yearMatches ? 0.85 - index * 0.05 : 0;
+        }
+      );
+    }
+  }
+
+  const candidates = Array.from(pool.values());
+  const media = candidates
+    .filter((c) => isMediaResult(c.raw) && (c.fromPrimary || c.score >= SEARCH_MIN_SIMILARITY))
+    .sort((a, b) => searchRank(b) - searchRank(a) || a.order - b.order);
+  const people = candidates
+    .filter((c) => isPersonResult(c.raw) && (c.fromPrimary || c.score >= SEARCH_PERSON_MIN_SIMILARITY))
+    .sort((a, b) => b.score - a.score || a.order - b.order);
+
+  const foundSomethingNew = [...media, ...people].some((c) => !c.fromPrimary);
+  if (!foundSomethingNew) return null;
+
+  return { media: media.map((c) => c.raw), people: people.map((c) => c.raw) };
+}
+
 export async function searchMedia(query: string, page = 1): Promise<SearchMediaResult> {
-  const trimmed = query.trim();
+  const trimmed = query.replace(/\s+/g, ' ').trim();
   if (!trimmed) {
     return { items: [], people: [], page: 1, totalPages: 1, totalResults: 0, isDemoMode: false };
   }
 
   const { tmdbApiKey } = getEffectiveApiKeys();
   if (!tmdbApiKey) {
-    const q = trimmed.toLowerCase();
-    const matched = MOCK_MEDIA_ITEMS.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.originalTitle.toLowerCase().includes(q) ||
-        item.overview.toLowerCase().includes(q) ||
-        item.releaseYear.includes(q)
-    );
+    const q = normalizeSearchText(trimmed);
+    const matched = MOCK_MEDIA_ITEMS.map((item) => ({
+      item,
+      score: Math.max(
+        bestTitleSimilarity(trimmed, [item.title, item.originalTitle]),
+        normalizeSearchText(item.overview).includes(q) || item.releaseYear.includes(q) ? SEARCH_MIN_SIMILARITY : 0
+      ),
+    }))
+      .filter((entry) => entry.score >= SEARCH_MIN_SIMILARITY)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
     return {
       items: matched,
       people: [],
@@ -592,28 +795,36 @@ export async function searchMedia(query: string, page = 1): Promise<SearchMediaR
     };
   }
 
-  const res = await tmdbFetch<TmdbPagedResponse<TmdbRawItem & TmdbRawPerson>>('/search/multi', {
+  const res = await tmdbFetch<TmdbPagedResponse<TmdbRawMultiResult>>('/search/multi', {
     query: trimmed,
     page,
     include_adult: false,
   });
 
-  const mediaItems = res.results
-    .filter((item) => item.media_type === 'movie' || item.media_type === 'tv')
-    .map((item) => normalizeMediaItem(item));
+  let mediaRaw = (res.results ?? []).filter(isMediaResult);
+  let peopleRaw = (res.results ?? []).filter(isPersonResult);
+  let paging = {
+    page: res.page,
+    totalPages: Math.min(res.total_pages, 500),
+    totalResults: res.total_results,
+  };
 
-  const people: PersonSummary[] = res.results
-    .filter((item) => item.media_type === 'person' && Boolean(item.name))
-    .map((p) => ({
-      id: p.id,
-      name: p.name!,
-      profilePath: p.profile_path ?? null,
-      knownForDepartment: translateDepartment(p.known_for_department),
-      knownForTitles: (p.known_for ?? [])
-        .map((k) => k.title || k.name || '')
-        .filter(Boolean)
-        .slice(0, 3),
-    }));
+  // TMDb needs the exact spelling; if nothing it returned is close to the query,
+  // look for what the user most likely meant.
+  if (page === 1) {
+    const bestDirect = Math.max(0, ...[...mediaRaw, ...peopleRaw].map((raw) => similarityToQuery(trimmed, raw)));
+    if (bestDirect < SEARCH_GOOD_SIMILARITY) {
+      const fuzzy = await fuzzySearchMulti(trimmed, res.results ?? []);
+      if (fuzzy) {
+        mediaRaw = fuzzy.media;
+        peopleRaw = fuzzy.people;
+        paging = { page: 1, totalPages: 1, totalResults: fuzzy.media.length };
+      }
+    }
+  }
+
+  const mediaItems = mediaRaw.map((item) => normalizeMediaItem(item));
+  const people: PersonSummary[] = peopleRaw.map(toPersonSummary);
 
   // If the user searched for an actor/director by name and no movies matched directly,
   // automatically fetch the top matched person's filmography so results appear immediately.
@@ -633,8 +844,8 @@ export async function searchMedia(query: string, page = 1): Promise<SearchMediaR
       // Fall back to known_for entries from search/multi
       const knownForItems: MediaItem[] = [];
       const seen = new Set<string>();
-      for (const rawPerson of res.results) {
-        if (rawPerson.media_type !== 'person' || !rawPerson.known_for) continue;
+      for (const rawPerson of peopleRaw) {
+        if (!rawPerson.known_for) continue;
         for (const k of rawPerson.known_for) {
           if (k.media_type !== 'movie' && k.media_type !== 'tv') continue;
           const normalized = normalizeMediaItem(k);
@@ -661,9 +872,7 @@ export async function searchMedia(query: string, page = 1): Promise<SearchMediaR
     items: mediaItems,
     people,
     matchedPerson: null,
-    page: res.page,
-    totalPages: Math.min(res.total_pages, 500),
-    totalResults: res.total_results,
+    ...paging,
     isDemoMode: false,
   };
 }

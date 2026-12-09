@@ -1,5 +1,6 @@
 import { getEffectiveApiKeys } from '../config/api';
 import type { ExternalRatings } from '../types/media';
+import { fetchWithTimeout } from '../utils/fetchWithTimeout';
 
 const RATINGS_CACHE_KEY = 'absolute_cinema_ratings_cache_v1';
 const RATINGS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -78,7 +79,7 @@ const OMDB_NOT_FOUND_RE = /not found|incorrect imdb id/i;
 
 async function fetchFromOmdb(imdbId: string, apiKey: string): Promise<OmdbResult> {
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(apiKey)}`
     );
     if (!res.ok) return { rating: null, votes: null, ok: false };
@@ -145,7 +146,7 @@ async function fetchFromKinopoisk(
     // 1. Prefer exact lookup by imdbId via v2.2/films
     if (params.imdbId) {
       const url = `https://kinopoiskapiunofficial.tech/api/v2.2/films?imdbId=${encodeURIComponent(params.imdbId)}`;
-      const res = await fetch(url, { headers });
+      const res = await fetchWithTimeout(url, { headers });
       if (res.ok) {
         const data = (await res.json()) as { items?: KpFilmResult[] };
         const match = data.items?.[0];
@@ -168,7 +169,7 @@ async function fetchFromKinopoisk(
         searchParams.set('yearTo', params.year);
       }
       const url = `https://kinopoiskapiunofficial.tech/api/v2.2/films?${searchParams.toString()}`;
-      const res = await fetch(url, { headers });
+      const res = await fetchWithTimeout(url, { headers });
       if (res.ok) {
         const data = (await res.json()) as { items?: KpFilmResult[] };
         const items = data.items ?? [];

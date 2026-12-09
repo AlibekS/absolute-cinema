@@ -203,9 +203,10 @@ export const useTvStore = create<TvStoreState>()(
         const current = get();
         const isNewKey = !(next.key in current.entries);
         if (isNewKey && Object.keys(current.entries).length >= MAX_LIBRARY_ENTRIES) {
-          reportCloudError(
-            new Error(`Лимит списка (${MAX_LIBRARY_ENTRIES} тайтлов на аккаунт) достигнут.`)
-          );
+          // Локальный лимит — не ошибка облака, поэтому без префикса про синхронизацию.
+          set({
+            syncError: `Достигнут лимит списка (${MAX_LIBRARY_ENTRIES} тайтлов). Удалите ненужные тайтлы в разделе «Моё».`,
+          });
           return;
         }
 

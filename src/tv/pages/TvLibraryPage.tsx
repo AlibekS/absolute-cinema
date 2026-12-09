@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import type { UserMediaEntry } from '../../types/media';
 import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
@@ -46,8 +47,19 @@ export function TvLibraryPage() {
   const syncWithCloud = useTvStore((s) => s.syncWithCloud);
   const signOutCloud = useTvStore((s) => s.signOutCloud);
 
-  const [activeTab, setActiveTab] = useState<LibraryTab>('watching');
-  const [page, setPage] = useState(1);
+  // Вкладка и страница хранятся в адресе, чтобы «Назад» из фильма возвращал туда же.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: LibraryTab = LIBRARY_TABS.find((t) => t.id === rawTab)?.id ?? 'watching';
+  const rawPage = searchParams.get('page');
+  const page = rawPage && /^\d+$/.test(rawPage) && Number(rawPage) >= 1 ? Number(rawPage) : 1;
+  const updateParams = (tab: LibraryTab, nextPage: number) => {
+    const params: Record<string, string> = {};
+    if (tab !== 'watching') params.tab = tab;
+    if (nextPage > 1) params.page = String(nextPage);
+    setSearchParams(params, { replace: true });
+  };
+  const setPage = (nextPage: number) => updateParams(activeTab, nextPage);
   const [showAuth, setShowAuth] = useState(false);
 
   const groups = useMemo(() => {
@@ -138,10 +150,7 @@ export function TvLibraryPage() {
               role="tab"
               aria-selected={activeTab === tab.id}
               className={`tv-chip ${activeTab === tab.id ? 'is-active' : ''}`}
-              onClick={() => {
-                setActiveTab(tab.id);
-                setPage(1);
-              }}
+              onClick={() => updateParams(tab.id, 1)}
             >
               {tab.label}
               {count > 0 ? ` (${count})` : ''}

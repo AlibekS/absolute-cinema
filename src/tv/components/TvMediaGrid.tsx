@@ -1,6 +1,8 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { MediaType } from '../../types/media';
+import { forgetRememberedCard, peekRememberedCard, rememberFocusedCard } from '../focusMemory';
+import { focusAndReveal } from '../spatialNav';
 import { mediaTypeLabel, ratingTone, tmdbImage, watchPath } from '../utils';
 
 export interface TvMediaGridItem {
@@ -28,6 +30,20 @@ interface TvMediaGridProps {
   maxItems?: number;
 }
 
+function cardKeyOf(item: Pick<TvMediaGridItem, 'mediaType' | 'id'>): string {
+  return `${item.mediaType}-${item.id}`;
+}
+
+function findCard(container: HTMLElement | null, key?: string): HTMLElement | null {
+  if (!container) return null;
+  const cards = container.querySelectorAll<HTMLElement>('[data-tv-card-key]');
+  if (!key) return cards.length > 0 ? cards[0] : null;
+  for (let i = 0; i < cards.length; i += 1) {
+    if (cards[i].getAttribute('data-tv-card-key') === key) return cards[i];
+  }
+  return null;
+}
+
 function TvPosterCard({
   item,
   onSelect,
@@ -49,7 +65,12 @@ function TvPosterCard({
 
   return (
     <div className="tv-grid__cell">
-      <button type="button" className="tv-card" onClick={onSelect}>
+      <button
+        type="button"
+        className="tv-card"
+        data-tv-card-key={cardKeyOf(item)}
+        onClick={onSelect}
+      >
         <div className="tv-card__frame">
           {showImage ? (
             <img
@@ -97,7 +118,31 @@ export function TvMediaGrid({
   maxItems = 20,
 }: TvMediaGridProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const gridRef = useRef<HTMLDivElement>(null);
+  /** Ключ первой карточки на момент нажатия «Следующая/Предыдущая». */
+  const pendingPageFocusRef = useRef<string | null>(null);
   const visibleItems = items.slice(0, maxItems);
+  const firstKey = visibleItems.length > 0 ? cardKeyOf(visibleItems[0]) : '';
+
+  // После «Назад» возвращаем фокус на карточку, с которой ушли на просмотр.
+  useEffect(() => {
+    const rememberedKey = peekRememberedCard(location.key);
+    if (!rememberedKey || visibleItems.length === 0) return;
+    const card = findCard(gridRef.current, rememberedKey);
+    forgetRememberedCard(location.key);
+    if (card) focusAndReveal(card);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, firstKey, visibleItems.length]);
+
+  // После смены страницы переводим фокус на первую карточку новой страницы.
+  useEffect(() => {
+    const pending = pendingPageFocusRef.current;
+    if (pending === null || isLoading || !firstKey || firstKey === pending) return;
+    pendingPageFocusRef.current = null;
+    const card = findCard(gridRef.current);
+    if (card) focusAndReveal(card);
+  }, [firstKey, isLoading]);
 
   if (isLoading && visibleItems.length === 0) {
     return (
@@ -123,11 +168,13 @@ export function TvMediaGrid({
       onSelectItem(item);
       return;
     }
+    rememberFocusedCard(location.key, cardKeyOf(item));
     navigate(watchPath(item.mediaType, item.id, item.season, item.episode));
   };
 
   const handlePage = (nextPage: number) => {
     if (!onPageChange) return;
+    pendingPageFocusRef.current = firstKey;
     onPageChange(nextPage);
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo(0, 0);
@@ -136,10 +183,10 @@ export function TvMediaGrid({
 
   return (
     <div>
-      <div className="tv-grid">
+      <div className="tv-grid" ref={gridRef}>
         {visibleItems.map((item) => (
           <TvPosterCard
-            key={`${item.mediaType}-${item.id}`}
+            key={cardKeyOf(item)}
             item={item}
             onSelect={() => handleSelect(item)}
           />

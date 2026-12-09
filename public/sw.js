@@ -1,4 +1,7 @@
-const CACHE_NAME = 'absolute-cinema-v2';
+// v3: сбрасывает кэш, в котором накапливались файлы ТВ-версии со всех деплоев.
+const CACHE_NAME = 'absolute-cinema-v3';
+// ТВ-версия (/tv/) живёт отдельно: её не кэшируем и не подменяем index.html основного сайта.
+const TV_SCOPE_URL = new URL('./tv/', self.location.href).href;
 const APP_SHELL = ['./', './index.html', './manifest.json', './favicon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -25,6 +28,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   // Skip cross-origin API & embed requests so live data and players are never stale
   if (url.origin !== self.location.origin) return;
+  if (url.href.indexOf(TV_SCOPE_URL) === 0) return;
 
   event.respondWith(
     fetch(request)

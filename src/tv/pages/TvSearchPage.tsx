@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Delete, Keyboard, Languages, Space, Trash2 } from 'lucide-react';
 import { useDebounce } from '../../hooks/useDebounce';
-import { fetchHomePageData, searchMedia } from '../../services/tmdb';
+import { fetchHomePageDataLite, searchMedia } from '../../services/tmdb';
 import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
 
 const RU_LETTERS = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'.split('');
@@ -13,21 +13,28 @@ const DIGITS = '1234567890'.split('');
 export function TvSearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') ?? '';
+  const rawPage = searchParams.get('page');
+  const page = rawPage && /^\d+$/.test(rawPage) && Number(rawPage) >= 1 ? Number(rawPage) : 1;
   const [inputValue, setInputValue] = useState(urlQuery);
-  const [page, setPage] = useState(1);
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [layout, setLayout] = useState<'ru' | 'en'>('ru');
 
   useEffect(() => {
     setInputValue(urlQuery);
-    setPage(1);
   }, [urlQuery]);
 
   const debounced = useDebounce(inputValue.trim(), 350);
 
+  // Страница поиска хранится в адресе, чтобы «Назад» из фильма возвращал на неё.
+  const setPage = (nextPage: number) => {
+    const params: Record<string, string> = {};
+    if (urlQuery) params.q = urlQuery;
+    if (nextPage > 1) params.page = String(nextPage);
+    setSearchParams(params, { replace: true });
+  };
+
   const updateQuery = (next: string) => {
     setInputValue(next);
-    setPage(1);
     const trimmed = next.trim();
     if (trimmed) {
       setSearchParams({ q: next }, { replace: true });
@@ -38,21 +45,35 @@ export function TvSearchPage() {
 
   const { data: home } = useQuery({
     queryKey: ['home-page'],
-    queryFn: fetchHomePageData,
+    queryFn: fetchHomePageDataLite,
     staleTime: 1000 * 60 * 10,
   });
 
   const isSearchActive = debounced.length >= 2;
 
-  const { data: searchResults, isFetching } = useQuery({
+  const {
+    data: searchResults,
+    isFetching,
+    isPlaceholderData,
+  } = useQuery({
     queryKey: ['tv-search', debounced, page],
     queryFn: () => searchMedia(debounced, page),
     enabled: isSearchActive,
     staleTime: 1000 * 60 * 5,
+    // Пока грузится следующая страница, оставляем текущую на экране,
+    // чтобы не пропадала пагинация и фокус пульта.
+    placeholderData: keepPreviousData,
   });
+  // Результаты прошлого запроса (другого текста) не показываем как найденные.
+  const resolvedQueryRef = useRef('');
+  if (searchResults && !isPlaceholderData) {
+    resolvedQueryRef.current = debounced;
+  }
+  const placeholderFromOtherQuery = isPlaceholderData && resolvedQueryRef.current !== debounced;
+  const visibleResults = placeholderFromOtherQuery ? undefined : searchResults;
 
   const rawItems = isSearchActive
-    ? searchResults?.items ?? []
+    ? visibleResults?.items ?? []
     : home?.trending ?? [];
 
   const gridItems: TvMediaGridItem[] = rawItems.map((item) => ({
@@ -70,10 +91,10 @@ export function TvSearchPage() {
 
   let headingText = 'Популярное сейчас';
   if (isSearchActive) {
-    if (isFetching && !searchResults) {
+    if (isFetching && !visibleResults) {
       headingText = `Ищем «${debounced}»…`;
-    } else if (searchResults?.matchedPerson) {
-      headingText = `Фильмография: ${searchResults.matchedPerson.name}`;
+    } else if (visibleResults?.matchedPerson) {
+      headingText = `Фильмография: ${visibleResults.matchedPerson.name}`;
     } else if (gridItems.length === 0) {
       headingText = `По запросу «${debounced}» ничего не найдено`;
     } else {
@@ -166,7 +187,7 @@ export function TvSearchPage() {
       <TvMediaGrid
         items={gridItems}
         page={isSearchActive ? page : 1}
-        totalPages={isSearchActive ? searchResults?.totalPages ?? 1 : 1}
+        totalPages={isSearchActive ? visibleResults?.totalPages ?? 1 : 1}
         onPageChange={isSearchActive ? setPage : undefined}
         isLoading={isSearchActive && isFetching}
         emptyText={

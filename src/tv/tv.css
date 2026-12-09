@@ -790,6 +790,10 @@ code {
   margin-bottom: 0.65rem;
 }
 
+.tv-auth-note {
+  margin-top: 0.65rem;
+}
+
 .tv-auth-actions .tv-btn {
   margin-right: 0.55rem;
 }
@@ -975,12 +979,19 @@ code {
   padding-top: 0;
 }
 
-.tv-fs-exit {
+/* Кнопки поверх плеера в полноэкранном режиме (без gap — для старых ТВ) */
+.tv-fs-bar {
   position: fixed;
   top: 0.85rem;
   left: 0.85rem;
   z-index: 90;
+  display: flex;
+  align-items: center;
   opacity: 0.88;
+}
+
+.tv-fs-bar .tv-btn {
+  margin-right: 0.5rem;
 }
 
 .tv-watch__meta-card {

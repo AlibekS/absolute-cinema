@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuPlayerSource } from '../services/ruPlayers';
 import { dispatchBack, isBackKey, pushBackHandler, TV_KEYS } from './platform/keys';
 import { formatClock, sendPlayerCommand } from './platform/playerBridge';
+import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { installAbortControllerPolyfill } from './polyfills';
 import { findNextFocusable, type FocusCandidate } from './spatialNav';
 import { filterAndSortTvRuSources, TV_PLAYER_SANDBOX } from './tvPlayers';
 import { TV_USER_STORE_KEY, useTvStore } from './tvStore';
@@ -329,5 +331,68 @@ describe('TV utils', () => {
     expect(pluralRu(3, 'сезон', 'сезона', 'сезонов')).toBe('сезона');
     expect(pluralRu(11, 'сезон', 'сезона', 'сезонов')).toBe('сезонов');
     expect(pluralRu(22, 'сезон', 'сезона', 'сезонов')).toBe('сезона');
+  });
+});
+
+describe('AbortController polyfill for Chromium < 66 TVs', () => {
+  it('does nothing when the browser already has AbortController', () => {
+    const target = { AbortController: function Native() {}, fetch: vi.fn() };
+    expect(installAbortControllerPolyfill(target)).toBe(false);
+  });
+
+  it('installs a working controller and makes abort() reject a hanging fetch', async () => {
+    const nativeFetch = vi.fn(() => new Promise<Response>(() => {}));
+    const target: {
+      AbortController?: unknown;
+      AbortSignal?: unknown;
+      fetch?: typeof fetch;
+    } = { fetch: nativeFetch as unknown as typeof fetch };
+
+    expect(installAbortControllerPolyfill(target)).toBe(true);
+    const Controller = target.AbortController as new () => AbortController;
+    const controller = new Controller();
+
+    const onceListener = vi.fn();
+    const listener = vi.fn();
+    controller.signal.addEventListener('abort', onceListener, { once: true });
+    controller.signal.addEventListener('abort', listener);
+
+    const pending = target.fetch!('https://example.test/', { signal: controller.signal });
+    // В нативный fetch старого браузера signal не передаём
+    expect(nativeFetch).toHaveBeenCalledWith('https://example.test/', {});
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(controller.signal.aborted).toBe(true);
+    expect(onceListener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Повторный abort не вызывает обработчики ещё раз
+    controller.abort();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes through fetch calls without a signal', async () => {
+    const response = { ok: true } as Response;
+    const nativeFetch = vi.fn(() => Promise.resolve(response));
+    const target: { AbortController?: unknown; fetch?: typeof fetch } = {
+      fetch: nativeFetch as unknown as typeof fetch,
+    };
+    installAbortControllerPolyfill(target);
+    await expect(target.fetch!('https://example.test/')).resolves.toBe(response);
+  });
+});
+
+describe('fetchWithTimeout', () => {
+  it('rejects when the server never answers', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as typeof fetch;
+    try {
+      await expect(fetchWithTimeout('https://example.test/', {}, 20)).rejects.toThrow(
+        /timed out/
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });

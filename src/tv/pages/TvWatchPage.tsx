@@ -11,7 +11,11 @@ import {
   Heart,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   ShieldCheck,
 } from 'lucide-react';
 import { useExternalRatings } from '../../hooks/useExternalRatings';
@@ -26,6 +30,8 @@ import { parsePlayerMessage } from '../../utils/playerEvents';
 import { formatRating, formatRuntime } from '../../utils/rating';
 import { formatReleaseDateRu, isUnreleasedMedia } from '../../utils/release';
 import { useBackHandler, useGoBack } from '../hooks';
+import { TV_KEYS } from '../platform/keys';
+import { sendPlayerCommand } from '../platform/playerBridge';
 import { filterAndSortTvRuSources, TV_PLAYER_SANDBOX } from '../tvPlayers';
 import { makeMediaKey, useTvStore } from '../tvStore';
 import { mediaTypeLabel, ratingTone } from '../utils';
@@ -37,7 +43,11 @@ interface TvWatchPageProps {
 type PickerPanel = 'voices' | 'seasons' | 'episodes' | null;
 
 const EPISODE_CHUNK_SIZE = 30;
+/** Через сколько после действия с плеером считать тайтл начатым, если плеер молчит. */
 const AUTO_WATCH_FALLBACK_MS = 20000;
+/** Сколько ждать рейтинги (ради kpId) перед поиском плеера, чтобы не блокировать видео. */
+export const EXT_RATINGS_WAIT_MS = 2500;
+const SEEK_STEP_SECONDS = 30;
 
 function parsePositiveParam(raw: string | null, max: number): number | null {
   if (!raw || !/^\d+$/.test(raw.trim())) return null;
@@ -58,6 +68,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
   const mediaType: MediaType = type === 'tv' ? 'tv' : 'movie';
   const numericId = Number(id);
   const mediaKey = makeMediaKey(mediaType, numericId);
+  const isValidId = Number.isFinite(numericId) && numericId > 0;
 
   const entry = useTvStore((s) => s.entries[mediaKey]);
   const preferredRuSource = useTvStore((s) => s.preferredRuSource);
@@ -86,11 +97,22 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
   const [episodeRangeIndex, setEpisodeRangeIndex] = useState<number>(0);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  /** kpId, с которым ищем плееры; undefined — ещё ждём рейтинги. */
+  const [lookupKpId, setLookupKpId] = useState<number | null | undefined>(undefined);
+  /** Пользователь что-то сделал с плеером (пуск, весь экран, клик в плеер). */
+  const [hasPlayerIntent, setHasPlayerIntent] = useState<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const fsEnterBtnRef = useRef<HTMLButtonElement>(null);
+  const fsToggleBtnRef = useRef<HTMLButtonElement>(null);
+  const wasFullscreenRef = useRef<boolean>(false);
   const recordedAutoRef = useRef<boolean>(false);
   const userChangedEpisodeRef = useRef<boolean>(false);
+  const playerEngagedRef = useRef<boolean>(false);
+  const playbackSecondsRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(false);
 
   useEffect(() => {
     const nextSeason = urlSeason ?? entry?.season ?? 1;
@@ -103,8 +125,14 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     setTranslationId('');
     setOpenPicker(null);
     setEpisodeRangeIndex(Math.floor((nextEpisode - 1) / EPISODE_CHUNK_SIZE));
+    setLookupKpId(undefined);
+    setHasPlayerIntent(false);
+    setIsPlaying(false);
     recordedAutoRef.current = false;
     userChangedEpisodeRef.current = false;
+    playerEngagedRef.current = false;
+    playbackSecondsRef.current = 0;
+    isPlayingRef.current = false;
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo(0, 0);
     }
@@ -112,9 +140,16 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaKey]);
 
-  // Apply cloud-synced progress if it arrives before user touches episode controls
+  // Применяем прогресс из облака, только пока пользователь не начал смотреть:
+  // иначе плеер перезагрузился бы на другой серии посреди просмотра.
   useEffect(() => {
-    if (userChangedEpisodeRef.current || urlSeason !== null || urlEpisode !== null || !entry) {
+    if (
+      userChangedEpisodeRef.current ||
+      playerEngagedRef.current ||
+      urlSeason !== null ||
+      urlEpisode !== null ||
+      !entry
+    ) {
       return;
     }
     if (entry.season !== season || entry.episode !== episode) {
@@ -128,9 +163,9 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
   }, [entry?.season, entry?.episode]);
 
   const { data: detailsData, isLoading: isDetailsLoading, isError: isDetailsError, refetch } = useQuery({
-    queryKey: ['media-details', mediaType, numericId],
-    queryFn: () => fetchMediaDetails(mediaType, numericId),
-    enabled: Number.isFinite(numericId) && numericId > 0,
+    queryKey: ['tv-media-details', mediaType, numericId],
+    queryFn: () => fetchMediaDetails(mediaType, numericId, { lite: true }),
+    enabled: isValidId,
     staleTime: 1000 * 60 * 20,
   });
   const details = detailsData?.details;
@@ -149,7 +184,22 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     fallbackKpId: details?.kpId,
     enabled: Boolean(details),
   });
-  const kpId = ext?.kpId ?? details?.kpId ?? null;
+
+  // Плеер ищем по kpId из рейтингов, но ждём их не дольше EXT_RATINGS_WAIT_MS:
+  // Кинопоиск/OMDb могут отвечать долго, а видео не должно от них зависеть.
+  // kpId фиксируется один раз, чтобы поздний ответ рейтингов не перезагружал плеер.
+  const extKpId = ext?.kpId;
+  useEffect(() => {
+    if (!details || lookupKpId !== undefined) return undefined;
+    if (!isExtLoading) {
+      setLookupKpId(extKpId ?? details.kpId ?? null);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setLookupKpId(details.kpId ?? null);
+    }, EXT_RATINGS_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [details, isExtLoading, extKpId, lookupKpId]);
 
   const {
     data: rawRuSources = [],
@@ -157,17 +207,17 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     isFetching: isRuFetching,
     refetch: refetchRu,
   } = useQuery<RuPlayerSource[]>({
-    queryKey: ['ru-players', mediaType, numericId, details?.imdbId ?? '', kpId ?? ''],
+    queryKey: ['ru-players', mediaType, numericId, details?.imdbId ?? '', lookupKpId ?? ''],
     queryFn: ({ signal }) =>
       fetchRuPlayers({
         mediaType,
-        kpId,
+        kpId: lookupKpId ?? null,
         imdbId: details?.imdbId,
         title: details?.title,
         originalTitle: details?.originalTitle,
         signal,
       }),
-    enabled: Boolean(details) && !isUnreleased && !isExtLoading,
+    enabled: Boolean(details) && !isUnreleased && lookupKpId !== undefined,
     staleTime: 1000 * 60 * 15,
     gcTime: 1000 * 60 * 30,
     retry: 1,
@@ -264,16 +314,53 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     });
   }, [mediaPayload, isUnreleased, markAutoWatching]);
 
-  // Fallback timer to mark watching on TV even if balancer doesn't emit postMessage
+  const markPlayerIntent = useCallback(() => {
+    playerEngagedRef.current = true;
+    setHasPlayerIntent(true);
+  }, []);
+
+  /** Записать в адрес текущую серию (без перезагрузки плеера). */
+  const syncEpisodeToUrl = useCallback(
+    (nextSeason: number, nextEpisode: number) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('season');
+          next.delete('episode');
+          next.set('s', String(nextSeason));
+          next.set('e', String(nextEpisode));
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  // Запасной таймер «начал смотреть» для плееров, которые не шлют postMessage.
+  // Запускается только после действия с плеером, а не просто от открытия страницы.
   useEffect(() => {
-    if (!embedUrl || isUnreleased) return undefined;
+    if (!embedUrl || isUnreleased || !hasPlayerIntent) return undefined;
     const timer = window.setTimeout(() => {
       commitAutoWatch();
     }, AUTO_WATCH_FALLBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [embedUrl, isUnreleased, commitAutoWatch]);
+  }, [embedUrl, isUnreleased, hasPlayerIntent, commitAutoWatch]);
 
-  // Listen for player postMessage events (play / timeupdate / episode switches)
+  // Клик указкой внутрь плеера: страница теряет фокус, а активным становится iframe.
+  useEffect(() => {
+    const onWindowBlur = () => {
+      window.setTimeout(() => {
+        if (iframeRef.current && document.activeElement === iframeRef.current) {
+          markPlayerIntent();
+        }
+      }, 0);
+    };
+    window.addEventListener('blur', onWindowBlur);
+    return () => window.removeEventListener('blur', onWindowBlur);
+  }, [markPlayerIntent]);
+
+  // События плеера через postMessage (play / pause / timeupdate / смена серии)
   useEffect(() => {
     if (!embedUrl || isUnreleased) return undefined;
     const onMessage = (event: MessageEvent) => {
@@ -282,12 +369,24 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
       const parsed = parsePlayerMessage(event.data);
       if (!parsed) return;
 
-      if (parsed.type === 'timeupdate' && parsed.seconds >= 3) {
-        commitAutoWatch();
+      if (parsed.type === 'timeupdate') {
+        playbackSecondsRef.current = parsed.seconds;
+        if (parsed.seconds >= 3) {
+          playerEngagedRef.current = true;
+          commitAutoWatch();
+        }
         return;
       }
       if (parsed.type === 'play') {
+        playerEngagedRef.current = true;
+        isPlayingRef.current = true;
+        setIsPlaying(true);
         commitAutoWatch();
+        return;
+      }
+      if (parsed.type === 'pause' || parsed.type === 'ended') {
+        isPlayingRef.current = false;
+        setIsPlaying(false);
         return;
       }
       if (parsed.type === 'episode' && mediaType === 'tv' && mediaPayload) {
@@ -297,6 +396,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
         const nextVoice = cur.voiceover || parsed.translation || '';
         if (nextSeason !== cur.season || nextEpisode !== cur.episode) {
           userChangedEpisodeRef.current = true;
+          playerEngagedRef.current = true;
           setSeason(nextSeason);
           setEpisode(nextEpisode);
           setEpisodeRangeIndex(Math.floor((nextEpisode - 1) / EPISODE_CHUNK_SIZE));
@@ -305,6 +405,9 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
             episode: nextEpisode,
             voiceover: nextVoice,
           };
+          // Плеер уже показывает эту серию — iframe не перезагружаем, но адрес обновляем,
+          // чтобы «Назад/Вперёд» и перезагрузка страницы открывали актуальную серию.
+          syncEpisodeToUrl(nextSeason, nextEpisode);
           updateProgress(mediaPayload, {
             season: nextSeason,
             episode: nextEpisode,
@@ -316,9 +419,73 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [embedUrl, isUnreleased, mediaType, mediaPayload, commitAutoWatch, updateProgress]);
+  }, [
+    embedUrl,
+    isUnreleased,
+    mediaType,
+    mediaPayload,
+    commitAutoWatch,
+    updateProgress,
+    syncEpisodeToUrl,
+  ]);
+
+  // Управление плеером с пульта: фокус пульта не может попасть внутрь чужого iframe,
+  // поэтому команды отправляются плееру через postMessage (Kodik / PlayerJS).
+  const sendToPlayer = useCallback(
+    (command: 'play' | 'pause' | 'toggle' | 'forward' | 'back') => {
+      const target = iframeRef.current?.contentWindow;
+      if (!target) return;
+      markPlayerIntent();
+      if (command === 'forward' || command === 'back') {
+        const delta = command === 'forward' ? SEEK_STEP_SECONDS : -SEEK_STEP_SECONDS;
+        const nextSeconds = Math.max(0, playbackSecondsRef.current + delta);
+        playbackSecondsRef.current = nextSeconds;
+        sendPlayerCommand(target, { type: 'seek', seconds: nextSeconds });
+        return;
+      }
+      const shouldPlay = command === 'play' || (command === 'toggle' && !isPlayingRef.current);
+      sendPlayerCommand(target, { type: shouldPlay ? 'play' : 'pause' });
+      isPlayingRef.current = shouldPlay;
+      setIsPlaying(shouldPlay);
+    },
+    [markPlayerIntent]
+  );
+
+  // Медиакнопки пульта (Play/Pause/Stop/перемотка)
+  useEffect(() => {
+    if (!embedUrl || isUnreleased) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      let command: 'play' | 'pause' | 'toggle' | 'forward' | 'back' | null = null;
+      switch (event.keyCode) {
+        case TV_KEYS.PLAY:
+          command = 'play';
+          break;
+        case TV_KEYS.PAUSE:
+        case TV_KEYS.STOP:
+          command = 'pause';
+          break;
+        case TV_KEYS.PLAY_PAUSE:
+          command = 'toggle';
+          break;
+        case TV_KEYS.FAST_FORWARD:
+          command = 'forward';
+          break;
+        case TV_KEYS.REWIND:
+          command = 'back';
+          break;
+        default:
+          break;
+      }
+      if (!command) return;
+      event.preventDefault();
+      sendToPlayer(command);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [embedUrl, isUnreleased, sendToPlayer]);
 
   const enterFullscreen = useCallback(() => {
+    markPlayerIntent();
     setIsFullscreen(true);
     const el = stageRef.current as
       | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
@@ -334,7 +501,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
         // CSS fixed fullscreen remains active even if native Fullscreen API is unavailable
       }
     }
-  }, []);
+  }, [markPlayerIntent]);
 
   const exitFullscreen = useCallback(() => {
     setIsFullscreen(false);
@@ -365,6 +532,27 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     };
   }, []);
 
+  // В полноэкранном режиме фокус ставим на кнопки поверх плеера, после выхода —
+  // возвращаем на «На весь экран». Иначе он остаётся на невидимых элементах.
+  useEffect(() => {
+    if (isFullscreen) {
+      wasFullscreenRef.current = true;
+      fsToggleBtnRef.current?.focus();
+    } else if (wasFullscreenRef.current) {
+      wasFullscreenRef.current = false;
+      fsEnterBtnRef.current?.focus();
+      // При выходе из нативного fullscreen браузер может сбросить фокус уже после нас.
+      const timer = window.setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) {
+          fsEnterBtnRef.current?.focus();
+        }
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [isFullscreen]);
+
   useBackHandler(() => {
     if (isFullscreen) {
       exitFullscreen();
@@ -377,6 +565,12 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     return false;
   }, isFullscreen || openPicker !== null);
 
+  /** Перезагрузка плеера (озвучка, «Обновить») должна открыть текущую, а не исходную серию. */
+  const alignIframeToCurrentEpisode = () => {
+    setIframeSeason(season);
+    setIframeEpisode(episode);
+  };
+
   const selectEpisode = (nextSeason: number, nextEpisode: number) => {
     userChangedEpisodeRef.current = true;
     setSeason(nextSeason);
@@ -386,10 +580,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
     setEpisodeRangeIndex(Math.floor((nextEpisode - 1) / EPISODE_CHUNK_SIZE));
     setOpenPicker(null);
 
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('s', String(nextSeason));
-    nextParams.set('e', String(nextEpisode));
-    setSearchParams(nextParams, { replace: true });
+    syncEpisodeToUrl(nextSeason, nextEpisode);
 
     if (mediaPayload) {
       updateProgress(mediaPayload, {
@@ -471,14 +662,16 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
               <ArrowLeft size={18} />
               <span className="tv-btn__text">Назад</span>
             </button>
-            <button
-              type="button"
-              className="tv-btn tv-btn--primary"
-              onClick={() => void refetch()}
-            >
-              <RefreshCw size={18} />
-              <span className="tv-btn__text">Повторить</span>
-            </button>
+            {isValidId && (
+              <button
+                type="button"
+                className="tv-btn tv-btn--primary"
+                onClick={() => void refetch()}
+              >
+                <RefreshCw size={18} />
+                <span className="tv-btn__text">Повторить</span>
+              </button>
+            )}
           </div>
         </div>
       </main>
@@ -486,7 +679,8 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
   }
 
   const isWaitingForPlayer =
-    !isUnreleased && (isExtLoading || (ruSources.length === 0 && (isRuLoading || isRuFetching)));
+    !isUnreleased &&
+    (lookupKpId === undefined || (ruSources.length === 0 && (isRuLoading || isRuFetching)));
   const trailer = (details.videos ?? []).find((v) => v.site === 'YouTube') ?? null;
   const premiereText = formatReleaseDateRu(details.releaseDate);
   const inWatchlist = entry?.status === 'watchlist';
@@ -527,6 +721,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
             type="button"
             className="tv-btn tv-btn--sm"
             onClick={() => {
+              alignIframeToCurrentEpisode();
               setReloadNonce((n) => n + 1);
               if (!isUnreleased) void refetchRu();
             }}
@@ -546,6 +741,19 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
 
           {!isUnreleased && embedUrl && (
             <button
+              type="button"
+              className="tv-btn tv-btn--sm"
+              onClick={() => sendToPlayer('toggle')}
+              aria-label={isPlaying ? 'Пауза' : 'Смотреть'}
+            >
+              {isPlaying ? <Pause size={17} /> : <Play size={17} />}
+              <span className="tv-btn__text">{isPlaying ? 'Пауза' : 'Смотреть'}</span>
+            </button>
+          )}
+
+          {!isUnreleased && embedUrl && (
+            <button
+              ref={fsEnterBtnRef}
               type="button"
               className="tv-btn tv-btn--primary tv-btn--sm"
               onClick={enterFullscreen}
@@ -656,8 +864,13 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
             type="button"
             className={`tv-chip tv-chip--compact ${!translationId ? 'is-active' : ''}`}
             onClick={() => {
+              alignIframeToCurrentEpisode();
               setTranslationId('');
               setOpenPicker(null);
+              // Сбрасываем сохранённую озвучку, иначе при следующем входе вернётся старая.
+              if (mediaPayload && entry?.voiceover) {
+                updateProgress(mediaPayload, { season, episode, voiceover: '' });
+              }
             }}
           >
             По умолчанию
@@ -670,6 +883,7 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
                 tr.id === translationId ? 'is-active' : ''
               }`}
               onClick={() => {
+                alignIframeToCurrentEpisode();
                 setTranslationId(tr.id);
                 setOpenPicker(null);
                 if (mediaPayload) {
@@ -743,16 +957,54 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
       <div
         ref={stageRef}
         className={`tv-watch__player-outer ${isFullscreen ? 'is-fullscreen' : ''}`}
+        // В полноэкранном режиме стрелки пульта ходят только по кнопкам поверх плеера,
+        // а не по невидимым элементам страницы под ним.
+        data-tv-modal={isFullscreen ? 'true' : undefined}
       >
         {isFullscreen && (
-          <button
-            type="button"
-            className="tv-btn tv-btn--sm tv-fs-exit"
-            onClick={exitFullscreen}
-          >
-            <Minimize2 size={16} />
-            <span className="tv-btn__text">Свернуть</span>
-          </button>
+          <div className="tv-fs-bar">
+            {embedUrl && (
+              <>
+                <button
+                  type="button"
+                  className="tv-btn tv-btn--sm"
+                  onClick={() => sendToPlayer('back')}
+                  aria-label={`Назад на ${SEEK_STEP_SECONDS} секунд`}
+                >
+                  <RotateCcw size={16} />
+                  <span className="tv-btn__text">−{SEEK_STEP_SECONDS} с</span>
+                </button>
+                <button
+                  ref={fsToggleBtnRef}
+                  type="button"
+                  className="tv-btn tv-btn--sm"
+                  onClick={() => sendToPlayer('toggle')}
+                  aria-label={isPlaying ? 'Пауза' : 'Смотреть'}
+                >
+                  {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                  <span className="tv-btn__text">{isPlaying ? 'Пауза' : 'Смотреть'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="tv-btn tv-btn--sm"
+                  onClick={() => sendToPlayer('forward')}
+                  aria-label={`Вперёд на ${SEEK_STEP_SECONDS} секунд`}
+                >
+                  <RotateCw size={16} />
+                  <span className="tv-btn__text">+{SEEK_STEP_SECONDS} с</span>
+                </button>
+              </>
+            )}
+            <button
+              ref={embedUrl ? undefined : fsToggleBtnRef}
+              type="button"
+              className="tv-btn tv-btn--sm"
+              onClick={exitFullscreen}
+            >
+              <Minimize2 size={16} />
+              <span className="tv-btn__text">Свернуть</span>
+            </button>
+          </div>
         )}
 
         <div className="tv-watch__player-box">
@@ -874,13 +1126,13 @@ export function TvWatchPage({ onOpenAdGuide }: TvWatchPageProps) {
           {details.countries.length > 0 && (
             <span>{details.countries.slice(0, 2).join(', ')}</span>
           )}
-          {details.runtime && details.runtime > 0 && (
+          {details.runtime ? (
             <span>
               {mediaType === 'tv'
                 ? `~${details.runtime} мин / серия`
                 : formatRuntime(details.runtime)}
             </span>
-          )}
+          ) : null}
           {details.genres.length > 0 && (
             <span>{details.genres.map((g) => g.name).join(', ')}</span>
           )}

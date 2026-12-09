@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { TurnstileWidget } from '../../components/TurnstileWidget';
 import { getEffectiveApiKeys, hasSupabaseConfig } from '../../config/api';
+import { isInsideTizenShell } from '../platform/keys';
 import {
   ensureCloudAuthInitialized,
   loadSupabaseService,
@@ -26,6 +27,9 @@ export function TvAuthPanel({ onSuccess, onCancel }: TvAuthPanelProps) {
 
   const turnstileSiteKey = getEffectiveApiKeys().turnstileSiteKey;
   const requiresCaptcha = Boolean(turnstileSiteKey);
+  // В Tizen-оболочке интерфейс открыт во фрейме, а страница входа Google
+  // запрещает показ во фрейме — кнопка всё равно не сработает.
+  const canUseGoogle = !isInsideTizenShell();
 
   if (!hasSupabaseConfig()) {
     return (
@@ -170,15 +174,22 @@ export function TvAuthPanel({ onSuccess, onCancel }: TvAuthPanelProps) {
           >
             {loading ? 'Входим…' : 'Войти по Email'}
           </button>
-          <button
-            type="button"
-            className="tv-btn"
-            disabled={loading || googleLoading}
-            onClick={handleGoogleSignIn}
-          >
-            {googleLoading ? 'Переход в Google…' : 'Войти через Google'}
-          </button>
+          {canUseGoogle && (
+            <button
+              type="button"
+              className="tv-btn"
+              disabled={loading || googleLoading}
+              onClick={handleGoogleSignIn}
+            >
+              {googleLoading ? 'Переход в Google…' : 'Войти через Google'}
+            </button>
+          )}
         </div>
+        {!canUseGoogle && (
+          <p className="tv-muted tv-auth-note">
+            Вход через Google в приложении для Samsung недоступен — используйте email и пароль.
+          </p>
+        )}
       </form>
     </div>
   );

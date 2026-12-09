@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
 import { fetchCatalogPage } from '../../services/tmdb';
 import type { CatalogCategory, CatalogFilters } from '../../types/media';
@@ -67,11 +67,37 @@ const SECTION_META: Record<
   },
 };
 
+const DEFAULT_SORT: SortOption = 'popularity.desc';
+const MAX_PAGE = 500;
+
+function parsePage(raw: string | null): number {
+  if (!raw || !/^\d+$/.test(raw)) return 1;
+  const num = Number(raw);
+  return num >= 1 && num <= MAX_PAGE ? num : 1;
+}
+
 export function TvCatalogPage({ section }: { section: Section }) {
   const meta = SECTION_META[section];
-  const [sortBy, setSortBy] = useState<SortOption>('popularity.desc');
-  const [genreId, setGenreId] = useState<number | null>(null);
-  const [page, setPage] = useState(1);
+  // Фильтры и страница хранятся в адресе, чтобы «Назад» из фильма возвращал туда же.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawSort = searchParams.get('sort');
+  const sortBy: SortOption =
+    SORT_OPTIONS.find((opt) => opt.value === rawSort)?.value ?? DEFAULT_SORT;
+  const rawGenre = searchParams.get('genre');
+  const genreId: number | null =
+    meta.genres.find((g) => g.id !== null && String(g.id) === rawGenre)?.id ?? null;
+  const page = parsePage(searchParams.get('page'));
+
+  const updateParams = (next: { sort?: SortOption; genre?: number | null; page?: number }) => {
+    const nextSort = next.sort ?? sortBy;
+    const nextGenre = next.genre !== undefined ? next.genre : genreId;
+    const nextPage = next.page ?? page;
+    const params: Record<string, string> = {};
+    if (nextSort !== DEFAULT_SORT) params.sort = nextSort;
+    if (nextGenre !== null) params.genre = String(nextGenre);
+    if (nextPage > 1) params.page = String(nextPage);
+    setSearchParams(params, { replace: true });
+  };
 
   const filters: CatalogFilters = {
     category: meta.category,
@@ -86,6 +112,9 @@ export function TvCatalogPage({ section }: { section: Section }) {
     queryKey: ['tv-catalog', meta.category, sortBy, genreId ?? 'all', page],
     queryFn: () => fetchCatalogPage(filters, page),
     staleTime: 1000 * 60 * 20,
+    // Пока грузится новая страница, показываем старую: кнопки пагинации
+    // не исчезают и фокус пульта не теряется.
+    placeholderData: keepPreviousData,
   });
 
   const gridItems: TvMediaGridItem[] = (data?.items ?? []).map((item) => ({
@@ -109,10 +138,7 @@ export function TvCatalogPage({ section }: { section: Section }) {
               key={opt.value}
               type="button"
               className={`tv-chip ${sortBy === opt.value ? 'is-active' : ''}`}
-              onClick={() => {
-                setSortBy(opt.value);
-                setPage(1);
-              }}
+              onClick={() => updateParams({ sort: opt.value, page: 1 })}
             >
               {opt.label}
             </button>
@@ -126,10 +152,7 @@ export function TvCatalogPage({ section }: { section: Section }) {
             key={g.id ?? 'all'}
             type="button"
             className={`tv-chip tv-chip--subtle ${genreId === g.id ? 'is-active' : ''}`}
-            onClick={() => {
-              setGenreId(g.id);
-              setPage(1);
-            }}
+            onClick={() => updateParams({ genre: g.id, page: 1 })}
           >
             {g.label}
           </button>
@@ -149,7 +172,7 @@ export function TvCatalogPage({ section }: { section: Section }) {
           items={gridItems}
           page={page}
           totalPages={data?.totalPages ?? 1}
-          onPageChange={setPage}
+          onPageChange={(nextPage) => updateParams({ page: nextPage })}
           isLoading={isLoading}
           maxItems={20}
         />

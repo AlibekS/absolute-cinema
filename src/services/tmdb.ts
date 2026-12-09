@@ -235,7 +235,19 @@ export function selectHeroItems(
   return picked;
 }
 
-export async function fetchHomePageData(): Promise<HomePageData> {
+export function fetchHomePageData(): Promise<HomePageData> {
+  return loadHomePageData(true);
+}
+
+/**
+ * Облегчённый вариант для ТВ-версии: без запроса «Сейчас в кино»,
+ * который на телевизоре не показывается.
+ */
+export function fetchHomePageDataLite(): Promise<HomePageData> {
+  return loadHomePageData(false);
+}
+
+async function loadHomePageData(includeNowPlaying: boolean): Promise<HomePageData> {
   const todayIso = getIsoDateOffset(0);
   const since180Iso = getIsoDateOffset(-DIGITAL_RELEASE_WINDOW_DAYS);
   const primarySinceIso = getIsoDateOffset(-FRESH_PRIMARY_RELEASE_WINDOW_DAYS);
@@ -286,7 +298,14 @@ export async function fetchHomePageData(): Promise<HomePageData> {
         page: 1,
       }),
       tmdbFetch<TmdbPagedResponse>('/trending/all/week', { page: 1 }),
-      tmdbFetch<TmdbPagedResponse>('/movie/now_playing', { page: 1, region: 'RU' }),
+      includeNowPlaying
+        ? tmdbFetch<TmdbPagedResponse>('/movie/now_playing', { page: 1, region: 'RU' })
+        : Promise.resolve<TmdbPagedResponse>({
+            page: 1,
+            total_pages: 0,
+            total_results: 0,
+            results: [],
+          }),
       tmdbFetch<TmdbPagedResponse>('/tv/top_rated', { page: 1 }),
       tmdbFetch<TmdbPagedResponse>('/discover/tv', {
         page: 1,
@@ -1057,10 +1076,20 @@ export async function fetchTmdbImdbId(
   return data.imdb_id?.trim() || null;
 }
 
+export interface FetchMediaDetailsOptions {
+  /**
+   * Облегчённый ответ для ТВ: без похожих, рекомендаций и коллекции
+   * (меньше JSON и на один запрос меньше).
+   */
+  lite?: boolean;
+}
+
 export async function fetchMediaDetails(
   mediaType: MediaType,
-  id: number
+  id: number,
+  options: FetchMediaDetailsOptions = {}
 ): Promise<{ details: MediaDetails; isDemoMode: boolean }> {
+  const lite = Boolean(options.lite);
   const { tmdbApiKey } = getEffectiveApiKeys();
   if (!tmdbApiKey) {
     return {
@@ -1069,10 +1098,15 @@ export async function fetchMediaDetails(
     };
   }
 
-  const append =
-    mediaType === 'movie'
-      ? 'external_ids,credits,videos,recommendations,similar,release_dates,alternative_titles'
-      : 'external_ids,credits,videos,recommendations,similar,content_ratings,alternative_titles';
+  const appendParts = [
+    'external_ids',
+    'credits',
+    'videos',
+    ...(lite ? [] : ['recommendations', 'similar']),
+    mediaType === 'movie' ? 'release_dates' : 'content_ratings',
+    'alternative_titles',
+  ];
+  const append = appendParts.join(',');
 
   const ruData = await tmdbFetch<TmdbDetailResponse>(`/${mediaType}/${id}`, {
     append_to_response: append,
@@ -1131,7 +1165,7 @@ export async function fetchMediaDetails(
   });
 
   let collection: CollectionInfo | null = null;
-  if (ruData.belongs_to_collection?.id) {
+  if (!lite && ruData.belongs_to_collection?.id) {
     try {
       const colRes = await tmdbFetch<{
         id: number;

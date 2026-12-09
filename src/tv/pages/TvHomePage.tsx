@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useMemo } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Play, RotateCcw } from 'lucide-react';
-import { fetchHomePageData } from '../../services/tmdb';
+import { fetchHomePageDataLite } from '../../services/tmdb';
 import type { MediaItem } from '../../types/media';
 import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
 import { useTvStore } from '../tvStore';
@@ -34,11 +34,17 @@ function mapMediaToGridItem(item: MediaItem): TvMediaGridItem {
 
 export function TvHomePage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<HomeTabId>('trending');
+  // Вкладка хранится в адресе, чтобы «Назад» из фильма возвращал на неё.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: HomeTabId = HOME_TABS.find((t) => t.id === rawTab)?.id ?? 'trending';
+  const setActiveTab = (tab: HomeTabId) => {
+    setSearchParams(tab === 'trending' ? {} : { tab }, { replace: true });
+  };
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['home-page'],
-    queryFn: fetchHomePageData,
+    queryFn: fetchHomePageDataLite,
     staleTime: 1000 * 60 * 10,
   });
 

@@ -177,9 +177,21 @@ function pickInitialCandidate(): HTMLElement | null {
   if (elements.length === 0) return null;
 
   const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+  const isInViewport = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    return rect.bottom > 0 && rect.top < vh;
+  };
+
+  // После перехода между экранами фокус теряется (кнопка размонтирована).
+  // Сначала ставим его на видимый контент страницы, а не на логотип в шапке.
   for (let i = 0; i < elements.length; i += 1) {
-    const rect = elements[i].getBoundingClientRect();
-    if (rect.bottom > 0 && rect.top < vh) {
+    const el = elements[i];
+    if (typeof el.closest === 'function' && el.closest('.tv-main') && isInViewport(el)) {
+      return el;
+    }
+  }
+  for (let i = 0; i < elements.length; i += 1) {
+    if (isInViewport(elements[i])) {
       return elements[i];
     }
   }

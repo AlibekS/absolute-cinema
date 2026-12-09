@@ -1,177 +1,159 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { RotateCcw } from 'lucide-react';
 import { fetchCatalogPage } from '../../services/tmdb';
-import type { CatalogCategory, CatalogFilters, MediaItem } from '../../types/media';
-import { Backdrop } from '../components/Backdrop';
-import { ScreenKeyContext } from '../components/Focusables';
-import { InfoPanel } from '../components/InfoPanel';
-import { MediaRow, SkeletonRow } from '../components/MediaRow';
-import { ScrollColumn } from '../components/ScrollColumn';
-import { useInitialFocus } from '../hooks';
-import { tmdbImage } from '../utils';
+import type { CatalogCategory, CatalogFilters } from '../../types/media';
+import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
 
 type Section = 'movies' | 'series' | 'anime';
+type SortOption = CatalogFilters['sortBy'];
 
-interface RowSpec {
-  id: string;
-  title: string;
-  genreIds: number[];
-  sortBy: CatalogFilters['sortBy'];
-  minRating?: number;
+interface GenreChip {
+  id: number | null;
+  label: string;
 }
 
-const COMMON_ROWS: RowSpec[] = [
-  { id: 'popular', title: 'Популярное', genreIds: [], sortBy: 'popularity.desc' },
-  { id: 'top', title: 'Высокий рейтинг', genreIds: [], sortBy: 'vote_average.desc' },
+const SORT_OPTIONS: Array<{ value: SortOption; label: string }> = [
+  { value: 'popularity.desc', label: 'Популярные' },
+  { value: 'vote_average.desc', label: 'Высокий рейтинг' },
+  { value: 'primary_release_date.desc', label: 'Новинки' },
 ];
 
-const SECTION_CONFIG: Record<Section, { category: CatalogCategory; rows: RowSpec[] }> = {
+const SECTION_META: Record<
+  Section,
+  { title: string; category: CatalogCategory; genres: GenreChip[] }
+> = {
   movies: {
+    title: 'Фильмы',
     category: 'movie',
-    rows: [
-      ...COMMON_ROWS,
-      { id: 'g28', title: 'Боевики', genreIds: [28], sortBy: 'popularity.desc' },
-      { id: 'g35', title: 'Комедии', genreIds: [35], sortBy: 'popularity.desc' },
-      { id: 'g878', title: 'Фантастика', genreIds: [878], sortBy: 'popularity.desc' },
-      { id: 'g53', title: 'Триллеры', genreIds: [53], sortBy: 'popularity.desc' },
-      { id: 'g18', title: 'Драмы', genreIds: [18], sortBy: 'popularity.desc' },
-      { id: 'g27', title: 'Ужасы', genreIds: [27], sortBy: 'popularity.desc' },
-      { id: 'g14', title: 'Фэнтези', genreIds: [14], sortBy: 'popularity.desc' },
-      { id: 'g80', title: 'Криминал', genreIds: [80], sortBy: 'popularity.desc' },
-      { id: 'g10749', title: 'Мелодрамы', genreIds: [10749], sortBy: 'popularity.desc' },
-      { id: 'g10751', title: 'Для всей семьи', genreIds: [10751], sortBy: 'popularity.desc' },
-      { id: 'g16', title: 'Мультфильмы', genreIds: [16], sortBy: 'popularity.desc' },
-      { id: 'g99', title: 'Документальные', genreIds: [99], sortBy: 'popularity.desc' },
+    genres: [
+      { id: null, label: 'Все жанры' },
+      { id: 28, label: 'Боевики' },
+      { id: 35, label: 'Комедии' },
+      { id: 878, label: 'Фантастика' },
+      { id: 53, label: 'Триллеры' },
+      { id: 18, label: 'Драмы' },
+      { id: 27, label: 'Ужасы' },
+      { id: 14, label: 'Фэнтези' },
+      { id: 80, label: 'Криминал' },
+      { id: 16, label: 'Мультфильмы' },
     ],
   },
   series: {
+    title: 'Сериалы',
     category: 'tv',
-    rows: [
-      ...COMMON_ROWS,
-      { id: 'g18', title: 'Драмы', genreIds: [18], sortBy: 'popularity.desc' },
-      { id: 'g80', title: 'Криминал', genreIds: [80], sortBy: 'popularity.desc' },
-      { id: 'g10765', title: 'Фантастика и фэнтези', genreIds: [10765], sortBy: 'popularity.desc' },
-      { id: 'g35', title: 'Комедии', genreIds: [35], sortBy: 'popularity.desc' },
-      { id: 'g10759', title: 'Боевики и приключения', genreIds: [10759], sortBy: 'popularity.desc' },
-      { id: 'g9648', title: 'Детективы', genreIds: [9648], sortBy: 'popularity.desc' },
-      { id: 'g99', title: 'Документальные', genreIds: [99], sortBy: 'popularity.desc' },
-      { id: 'g10751', title: 'Для всей семьи', genreIds: [10751], sortBy: 'popularity.desc' },
+    genres: [
+      { id: null, label: 'Все жанры' },
+      { id: 18, label: 'Драмы' },
+      { id: 80, label: 'Криминал' },
+      { id: 10765, label: 'Фантастика и фэнтези' },
+      { id: 35, label: 'Комедии' },
+      { id: 10759, label: 'Боевики и приключения' },
+      { id: 9648, label: 'Детективы' },
+      { id: 99, label: 'Документальные' },
     ],
   },
   anime: {
+    title: 'Аниме',
     category: 'anime',
-    rows: [
-      ...COMMON_ROWS,
-      { id: 'fresh', title: 'Новые сезоны', genreIds: [], sortBy: 'primary_release_date.desc', minRating: 6 },
-      { id: 'g10759', title: 'Экшен и приключения', genreIds: [10759], sortBy: 'popularity.desc' },
-      { id: 'g10765', title: 'Фантастика и фэнтези', genreIds: [10765], sortBy: 'popularity.desc' },
-      { id: 'g35', title: 'Комедии', genreIds: [35], sortBy: 'popularity.desc' },
-      { id: 'g18', title: 'Драмы', genreIds: [18], sortBy: 'popularity.desc' },
-      { id: 'g9648', title: 'Детективы и мистика', genreIds: [9648], sortBy: 'popularity.desc' },
+    genres: [
+      { id: null, label: 'Все жанры' },
+      { id: 10759, label: 'Экшен и приключения' },
+      { id: 10765, label: 'Фантастика и фэнтези' },
+      { id: 35, label: 'Комедии' },
+      { id: 18, label: 'Драмы' },
+      { id: 9648, label: 'Детективы и мистика' },
     ],
   },
 };
 
-/** Сколько рядов ниже текущего подгружать заранее. */
-const PRELOAD_ROWS_AHEAD = 2;
+export function TvCatalogPage({ section }: { section: Section }) {
+  const meta = SECTION_META[section];
+  const [sortBy, setSortBy] = useState<SortOption>('popularity.desc');
+  const [genreId, setGenreId] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
 
-/** Запоминаем глубину прокрутки раздела, чтобы «Назад» из карточки фильма вернул на тот же ряд. */
-const lastRowBySection = new Map<Section, number>();
-
-function CatalogRow({
-  section,
-  category,
-  spec,
-  onFocusItem,
-}: {
-  section: Section;
-  category: CatalogCategory;
-  spec: RowSpec;
-  onFocusItem: (item: MediaItem) => void;
-}) {
   const filters: CatalogFilters = {
-    category,
-    genreIds: spec.genreIds,
+    category: meta.category,
+    genreIds: genreId !== null ? [genreId] : [],
     yearFrom: null,
     yearTo: null,
-    minRating: spec.minRating ?? 0,
-    sortBy: spec.sortBy,
+    minRating: 0,
+    sortBy,
   };
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['tv-catalog-row', category, spec.id],
-    queryFn: () => fetchCatalogPage(filters, 1),
-    staleTime: 1000 * 60 * 30,
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['tv-catalog', meta.category, sortBy, genreId ?? 'all', page],
+    queryFn: () => fetchCatalogPage(filters, page),
+    staleTime: 1000 * 60 * 20,
   });
 
-  if (isLoading) return <SkeletonRow />;
+  const gridItems: TvMediaGridItem[] = (data?.items ?? []).map((item) => ({
+    id: item.id,
+    mediaType: item.mediaType,
+    title: item.title,
+    posterPath: item.posterPath,
+    releaseYear: item.releaseYear,
+    voteAverage: item.voteAverage,
+    genreIds: item.genreIds,
+    originalLanguage: item.originalLanguage,
+  }));
 
   return (
-    <MediaRow
-      rowKey={`${section.toUpperCase()}-${spec.id}`}
-      title={spec.title}
-      items={data?.items ?? []}
-      onFocusItem={onFocusItem}
-    />
-  );
-}
-
-export function TvCatalogPage({ section }: { section: Section }) {
-  const config = SECTION_CONFIG[section];
-  const screenKey = `catalog-${section}`;
-  const [focusedItem, setFocusedItem] = useState<MediaItem | null>(null);
-  const [focusedRow, setFocusedRow] = useState(() => lastRowBySection.get(section) ?? 0);
-
-  const firstRowKey = `${section.toUpperCase()}-${config.rows[0].id}`;
-  const { data: firstRowData } = useQuery({
-    queryKey: ['tv-catalog-row', config.category, config.rows[0].id],
-    queryFn: () =>
-      fetchCatalogPage(
-        {
-          category: config.category,
-          genreIds: [],
-          yearFrom: null,
-          yearTo: null,
-          minRating: 0,
-          sortBy: config.rows[0].sortBy,
-        },
-        1
-      ),
-    staleTime: 1000 * 60 * 30,
-  });
-
-  useInitialFocus(screenKey, firstRowKey, Boolean(firstRowData));
-
-  const shown = focusedItem ?? firstRowData?.items?.[0] ?? null;
-  const backdropUrl = shown
-    ? tmdbImage(shown.backdropPath, 'w1280') ?? tmdbImage(shown.posterPath, 'w780')
-    : null;
-
-  return (
-    <ScreenKeyContext.Provider value={screenKey}>
-      <div className="tv-screen tv-home">
-        <Backdrop url={backdropUrl} />
-        <InfoPanel item={shown} />
-        <ScrollColumn className="tv-home__rows" clampToEnd={false}>
-          {config.rows.map((spec, index) =>
-            index <= focusedRow + PRELOAD_ROWS_AHEAD ? (
-              <CatalogRow
-                key={`${section}-${spec.id}`}
-                section={section}
-                category={config.category}
-                spec={spec}
-                onFocusItem={(item) => {
-                  setFocusedItem(item);
-                  lastRowBySection.set(section, index);
-                  if (index !== focusedRow) setFocusedRow(index);
-                }}
-              />
-            ) : (
-              <SkeletonRow key={`${section}-${spec.id}`} />
-            )
-          )}
-        </ScrollColumn>
+    <main className="tv-page">
+      <div className="tv-page-head">
+        <h1>{meta.title}</h1>
+        <div className="tv-filter-group" aria-label="Сортировка">
+          {SORT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`tv-chip ${sortBy === opt.value ? 'is-active' : ''}`}
+              onClick={() => {
+                setSortBy(opt.value);
+                setPage(1);
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
-    </ScreenKeyContext.Provider>
+
+      <div className="tv-tabs" aria-label="Жанры">
+        {meta.genres.map((g) => (
+          <button
+            key={g.id ?? 'all'}
+            type="button"
+            className={`tv-chip tv-chip--subtle ${genreId === g.id ? 'is-active' : ''}`}
+            onClick={() => {
+              setGenreId(g.id);
+              setPage(1);
+            }}
+          >
+            {g.label}
+          </button>
+        ))}
+      </div>
+
+      {isError && !data ? (
+        <div className="tv-empty">
+          <p>Не удалось загрузить каталог.</p>
+          <button type="button" className="tv-btn tv-btn--primary" onClick={() => void refetch()}>
+            <RotateCcw size={18} />
+            <span className="tv-btn__text">Повторить</span>
+          </button>
+        </div>
+      ) : (
+        <TvMediaGrid
+          items={gridItems}
+          page={page}
+          totalPages={data?.totalPages ?? 1}
+          onPageChange={setPage}
+          isLoading={isLoading}
+          maxItems={20}
+        />
+      )}
+    </main>
   );
 }

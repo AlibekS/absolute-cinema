@@ -1,40 +1,54 @@
-import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useUserStore } from '../../store/useUserStore';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { UserMediaEntry } from '../../types/media';
-import { ScreenKeyContext, TvCard, TvRow } from '../components/Focusables';
-import { ScrollColumn } from '../components/ScrollColumn';
-import { useInitialFocus } from '../hooks';
-import { ratingTone, tmdbImage, titlePath } from '../utils';
-import { ContinueRow } from './TvHomePage';
+import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
+import { ensureCloudAuthInitialized, useTvStore } from '../tvStore';
 
-const SCREEN = 'library';
+const LazyTvAuthPanel = lazy(() =>
+  import('../components/TvAuthPanel').then((mod) => ({ default: mod.TvAuthPanel }))
+);
 
-function EntryRow({ rowKey, title, entries }: { rowKey: string; title: string; entries: UserMediaEntry[] }) {
-  const navigate = useNavigate();
-  return (
-    <TvRow rowKey={rowKey} title={title} subtitle={entries.length > 0 ? String(entries.length) : undefined} isEmpty={entries.length === 0}>
-      {entries.map((entry) => {
-        const score = entry.kpRating ?? entry.imdbRating ?? entry.tmdbRating ?? null;
-        return (
-          <TvCard
-            key={entry.key}
-            focusKey={`${rowKey}-${entry.mediaType}-${entry.id}`}
-            title={entry.title}
-            imageUrl={tmdbImage(entry.posterPath, 'w342')}
-            badge={score ? { text: score.toFixed(1), tone: ratingTone(score) } : null}
-            label={entry.personalRating ? `Моя оценка ${entry.personalRating}` : undefined}
-            onSelect={() => navigate(titlePath(entry.mediaType, entry.id))}
-          />
-        );
-      })}
-    </TvRow>
-  );
+type LibraryTab = 'watching' | 'watchlist' | 'favorite' | 'on_hold' | 'completed';
+
+const PAGE_SIZE = 20;
+
+const LIBRARY_TABS: Array<{ id: LibraryTab; label: string }> = [
+  { id: 'watching', label: 'Продолжить' },
+  { id: 'watchlist', label: 'Буду смотреть' },
+  { id: 'favorite', label: 'Избранное' },
+  { id: 'on_hold', label: 'Отложено' },
+  { id: 'completed', label: 'Просмотрено' },
+];
+
+function entryToGridItem(entry: UserMediaEntry, showProgress: boolean): TvMediaGridItem {
+  const score = entry.kpRating ?? entry.imdbRating ?? entry.tmdbRating ?? 0;
+  return {
+    id: entry.id,
+    mediaType: entry.mediaType,
+    title: entry.title,
+    posterPath: entry.posterPath,
+    releaseYear: entry.releaseYear,
+    voteAverage: score,
+    progressLabel:
+      showProgress && entry.mediaType === 'tv'
+        ? `С${entry.season} · Э${entry.episode}`
+        : undefined,
+    season: showProgress && entry.mediaType === 'tv' ? entry.season : undefined,
+    episode: showProgress && entry.mediaType === 'tv' ? entry.episode : undefined,
+  };
 }
 
 export function TvLibraryPage() {
-  const entries = useUserStore((s) => s.entries);
-  const user = useUserStore((s) => s.user);
+  const entries = useTvStore((s) => s.entries);
+  const user = useTvStore((s) => s.user);
+  const isSyncing = useTvStore((s) => s.isSyncing);
+  const syncError = useTvStore((s) => s.syncError);
+  const syncWithCloud = useTvStore((s) => s.syncWithCloud);
+  const signOutCloud = useTvStore((s) => s.signOutCloud);
+
+  const [activeTab, setActiveTab] = useState<LibraryTab>('watching');
+  const [page, setPage] = useState(1);
+  const [showAuth, setShowAuth] = useState(false);
 
   const groups = useMemo(() => {
     const all = Object.values(entries).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -42,49 +56,108 @@ export function TvLibraryPage() {
       watching: all.filter((e) => e.status === 'watching'),
       watchlist: all.filter((e) => e.status === 'watchlist'),
       favorite: all.filter((e) => e.isFavorite),
-      onHold: all.filter((e) => e.status === 'on_hold'),
+      on_hold: all.filter((e) => e.status === 'on_hold'),
       completed: all.filter((e) => e.status === 'completed'),
     };
   }, [entries]);
 
-  const firstKey = groups.watching.length
-    ? 'MY-continue'
-    : groups.watchlist.length
-      ? 'MY-watchlist'
-      : groups.favorite.length
-        ? 'MY-favorite'
-        : groups.onHold.length
-          ? 'MY-hold'
-          : 'MY-completed';
-
-  const isEmpty = Object.keys(entries).length === 0;
-  useInitialFocus(SCREEN, firstKey, true);
+  const activeList = groups[activeTab];
+  const totalPages = Math.max(1, Math.ceil(activeList.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageEntries = activeList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const gridItems = pageEntries.map((entry) =>
+    entryToGridItem(entry, activeTab === 'watching')
+  );
 
   return (
-    <ScreenKeyContext.Provider value={SCREEN}>
-      <div className="tv-screen tv-library">
-        <header className="tv-page-header">
+    <main className="tv-page">
+      <div className="tv-page-head">
+        <div>
           <h1>Моё</h1>
-          <p>{user ? `Профиль: ${user.displayName || user.email}` : 'Списки хранятся на этом телевизоре'}</p>
-        </header>
+          <p className="tv-muted">
+            {user
+              ? `Аккаунт: ${user.displayName || user.email}`
+              : 'Списки и прогресс серий хранятся на этом телевизоре'}
+          </p>
+        </div>
 
-        {isEmpty ? (
-          <div className="tv-empty tv-empty--left">
-            <p>
-              Здесь появятся тайтлы, которые вы смотрите, добавили в «Буду смотреть» или в
-              избранное.
-            </p>
-          </div>
-        ) : (
-          <ScrollColumn className="tv-library__rows">
-            <ContinueRow rowKey="MY-continue" title="Продолжить просмотр" entries={groups.watching} />
-            <EntryRow rowKey="MY-watchlist" title="Буду смотреть" entries={groups.watchlist} />
-            <EntryRow rowKey="MY-favorite" title="Избранное" entries={groups.favorite} />
-            <EntryRow rowKey="MY-hold" title="Отложено" entries={groups.onHold} />
-            <EntryRow rowKey="MY-completed" title="Просмотрено" entries={groups.completed} />
-          </ScrollColumn>
-        )}
+        <div className="tv-library-account">
+          {user ? (
+            <>
+              <button
+                type="button"
+                className="tv-btn tv-btn--sm"
+                disabled={isSyncing}
+                onClick={() => {
+                  void ensureCloudAuthInitialized().then(() => syncWithCloud(user.id));
+                }}
+              >
+                <RefreshCw size={16} />
+                <span className="tv-btn__text">
+                  {isSyncing ? 'Синхронизация…' : 'Синхронизировать'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="tv-btn tv-btn--sm"
+                onClick={() => void signOutCloud()}
+              >
+                Выйти
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="tv-btn tv-btn--sm"
+              onClick={() => setShowAuth((prev) => !prev)}
+            >
+              {showAuth ? 'Скрыть вход' : 'Войти для синхронизации'}
+            </button>
+          )}
+        </div>
       </div>
-    </ScreenKeyContext.Provider>
+
+      {syncError && <div className="tv-alert tv-alert--error">{syncError}</div>}
+
+      {showAuth && !user && (
+        <Suspense fallback={<div className="tv-muted">Загрузка формы входа…</div>}>
+          <LazyTvAuthPanel
+            onSuccess={() => setShowAuth(false)}
+            onCancel={() => setShowAuth(false)}
+          />
+        </Suspense>
+      )}
+
+      <div className="tv-tabs" role="tablist" aria-label="Списки">
+        {LIBRARY_TABS.map((tab) => {
+          const count = groups[tab.id].length;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`tv-chip ${activeTab === tab.id ? 'is-active' : ''}`}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setPage(1);
+              }}
+            >
+              {tab.label}
+              {count > 0 ? ` (${count})` : ''}
+            </button>
+          );
+        })}
+      </div>
+
+      <TvMediaGrid
+        items={gridItems}
+        page={safePage}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        emptyText="В этом списке пока пусто. Откройте любой фильм или сериал и добавьте его или начните просмотр."
+        maxItems={PAGE_SIZE}
+      />
+    </main>
   );
 }

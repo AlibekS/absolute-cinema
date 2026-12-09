@@ -1,210 +1,174 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { RotateCcw } from 'lucide-react';
+import { Play, RotateCcw } from 'lucide-react';
 import { fetchHomePageData } from '../../services/tmdb';
-import { useUserStore } from '../../store/useUserStore';
-import type { MediaItem, UserMediaEntry } from '../../types/media';
-import { Backdrop } from '../components/Backdrop';
-import { ScreenKeyContext, TvButton, TvCard, TvRow } from '../components/Focusables';
-import { InfoPanel } from '../components/InfoPanel';
-import { MediaRow, SkeletonRow } from '../components/MediaRow';
-import { ScrollColumn } from '../components/ScrollColumn';
-import { useInitialFocus } from '../hooks';
-import { playPath, tmdbImage } from '../utils';
+import type { MediaItem } from '../../types/media';
+import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
+import { useTvStore } from '../tvStore';
+import { watchPath } from '../utils';
 
-const SCREEN = 'home';
+type HomeTabId = 'trending' | 'digital' | 'hero' | 'topTv' | 'anime' | 'topImdb';
 
-type Focused =
-  | { kind: 'media'; item: MediaItem; eyebrow?: string }
-  | { kind: 'entry'; entry: UserMediaEntry };
+const HOME_TABS: Array<{ id: HomeTabId; label: string }> = [
+  { id: 'trending', label: 'В тренде' },
+  { id: 'digital', label: 'Новинки в цифре' },
+  { id: 'hero', label: 'Главное' },
+  { id: 'topTv', label: 'Лучшие сериалы' },
+  { id: 'anime', label: 'Аниме' },
+  { id: 'topImdb', label: 'Топ IMDb' },
+];
 
-function entryProgressLabel(entry: UserMediaEntry): string {
-  if (entry.mediaType === 'tv') {
-    return `Сезон ${entry.season} · Серия ${entry.episode}`;
-  }
-  return 'Фильм';
-}
-
-function entryToMediaItem(entry: UserMediaEntry): MediaItem {
+function mapMediaToGridItem(item: MediaItem): TvMediaGridItem {
   return {
-    id: entry.id,
-    mediaType: entry.mediaType,
-    title: entry.title,
-    originalTitle: entry.originalTitle,
-    overview: '',
-    posterPath: entry.posterPath,
-    backdropPath: null,
-    releaseDate: '',
-    releaseYear: entry.releaseYear,
-    voteAverage: entry.tmdbRating ?? 0,
-    voteCount: 0,
-    genreIds: [],
+    id: item.id,
+    mediaType: item.mediaType,
+    title: item.title,
+    posterPath: item.posterPath,
+    releaseYear: item.releaseYear,
+    voteAverage: item.voteAverage,
+    genreIds: item.genreIds,
+    originalLanguage: item.originalLanguage,
   };
 }
 
-export function ContinueRow({
-  rowKey,
-  title,
-  entries,
-  onFocusEntry,
-}: {
-  rowKey: string;
-  title: string;
-  entries: UserMediaEntry[];
-  onFocusEntry?: (entry: UserMediaEntry) => void;
-}) {
-  const navigate = useNavigate();
-  return (
-    <TvRow rowKey={rowKey} title={title} isEmpty={entries.length === 0}>
-      {entries.map((entry) => (
-        <TvCard
-          key={entry.key}
-          focusKey={`${rowKey}-${entry.mediaType}-${entry.id}`}
-          title={entry.title}
-          imageUrl={tmdbImage(entry.posterPath, 'w342')}
-          label={entry.mediaType === 'tv' ? `S${entry.season} · E${entry.episode}` : undefined}
-          onSelect={() =>
-            navigate(
-              playPath(
-                entry.mediaType,
-                entry.id,
-                entry.mediaType === 'tv' ? entry.season : undefined,
-                entry.mediaType === 'tv' ? entry.episode : undefined
-              )
-            )
-          }
-          onFocused={() => onFocusEntry?.(entry)}
-        />
-      ))}
-    </TvRow>
-  );
-}
-
 export function TvHomePage() {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<HomeTabId>('trending');
+
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['home-page'],
     queryFn: fetchHomePageData,
     staleTime: 1000 * 60 * 10,
   });
 
-  const entries = useUserStore((s) => s.entries);
+  const entries = useTvStore((s) => s.entries);
   const continueEntries = useMemo(
     () =>
       Object.values(entries)
         .filter((e) => e.status === 'watching')
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 20),
+        .slice(0, 6),
     [entries]
   );
 
-  const [focused, setFocused] = useState<Focused | null>(null);
-
-  const fallbackFocused: Focused | null = data?.heroItems?.[0]
-    ? { kind: 'media', item: data.heroItems[0], eyebrow: 'Главное' }
-    : null;
-  const current = focused ?? fallbackFocused;
-
-  const backdropUrl =
-    current?.kind === 'media'
-      ? tmdbImage(current.item.backdropPath, 'w1280') ?? tmdbImage(current.item.posterPath, 'w780')
-      : null;
-
-  useInitialFocus(SCREEN, 'HOME-hero', Boolean(data));
-
-  const focusMedia = (eyebrow?: string) => (item: MediaItem) =>
-    setFocused({ kind: 'media', item, eyebrow });
+  const activeItems = useMemo<TvMediaGridItem[]>(() => {
+    if (!data) return [];
+    let raw: MediaItem[] = [];
+    switch (activeTab) {
+      case 'digital':
+        raw = data.digitalReleases;
+        break;
+      case 'hero':
+        raw = data.heroItems;
+        break;
+      case 'topTv':
+        raw = data.topTv;
+        break;
+      case 'anime':
+        raw = data.anime;
+        break;
+      case 'topImdb':
+        raw = data.topImdb;
+        break;
+      case 'trending':
+      default:
+        raw = data.trending;
+        break;
+    }
+    const seen = new Set<string>();
+    const unique: TvMediaGridItem[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const item = raw[i];
+      const key = `${item.mediaType}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(mapMediaToGridItem(item));
+      if (unique.length >= 20) break;
+    }
+    return unique;
+  }, [data, activeTab]);
 
   return (
-    <ScreenKeyContext.Provider value={SCREEN}>
-      <div className="tv-screen tv-home">
-        <Backdrop url={backdropUrl} />
+    <main className="tv-page">
+      {data?.isDemoMode && (
+        <div className="tv-alert tv-alert--info">
+          Демо-режим: ключ TMDb не задан в сборке, показаны встроенные подборки.
+        </div>
+      )}
 
-        {current?.kind === 'entry' ? (
-          <InfoPanel
-            item={entryToMediaItem(current.entry)}
-            eyebrow="Продолжить просмотр"
-            note={entryProgressLabel(current.entry)}
-          />
+      {continueEntries.length > 0 && (
+        <section className="tv-section" aria-label="Продолжить просмотр">
+          <div className="tv-section__head">
+            <h2 className="tv-section__title">Продолжить просмотр</h2>
+          </div>
+          <div className="tv-continue-strip">
+            {continueEntries.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                className="tv-continue-btn"
+                onClick={() =>
+                  navigate(
+                    watchPath(
+                      entry.mediaType,
+                      entry.id,
+                      entry.mediaType === 'tv' ? entry.season : undefined,
+                      entry.mediaType === 'tv' ? entry.episode : undefined
+                    )
+                  )
+                }
+              >
+                <span className="tv-continue-btn__icon" aria-hidden="true">
+                  <Play size={16} fill="currentColor" />
+                </span>
+                <span className="tv-continue-btn__info">
+                  <span className="tv-continue-btn__title">{entry.title}</span>
+                  <span className="tv-continue-btn__sub">
+                    {entry.mediaType === 'tv'
+                      ? `Сезон ${entry.season} · Серия ${entry.episode}`
+                      : 'Фильм'}
+                    {entry.voiceover ? ` · ${entry.voiceover}` : ''}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="tv-section">
+        <div className="tv-tabs" role="tablist" aria-label="Подборки">
+          {HOME_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`tv-chip ${activeTab === tab.id ? 'is-active' : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {isError && !data ? (
+          <div className="tv-empty">
+            <p>Не удалось загрузить подборки. Проверьте подключение к интернету.</p>
+            <button
+              type="button"
+              className="tv-btn tv-btn--primary"
+              onClick={() => void refetch()}
+            >
+              <RotateCcw size={18} />
+              <span className="tv-btn__text">Повторить</span>
+            </button>
+          </div>
         ) : (
-          <InfoPanel item={current?.item ?? null} eyebrow={current?.eyebrow} />
+          <TvMediaGrid items={activeItems} isLoading={isLoading} maxItems={20} />
         )}
-
-        {data?.isDemoMode && (
-          <div className="tv-demo-badge">Демо-режим: в сборке нет ключа TMDb</div>
-        )}
-
-        <ScrollColumn className="tv-home__rows" clampToEnd={false}>
-          {isLoading && (
-            <>
-              <SkeletonRow variant="wide" count={5} />
-              <SkeletonRow />
-            </>
-          )}
-
-          {isError && !data && (
-            <div className="tv-empty">
-              <p>Не удалось загрузить подборки. Проверьте подключение к интернету.</p>
-              <TvButton
-                focusKey="HOME-retry"
-                variant="primary"
-                icon={<RotateCcw size={28} />}
-                label="Повторить"
-                onSelect={() => void refetch()}
-              />
-            </div>
-          )}
-
-          {data && (
-            <>
-              <MediaRow
-                rowKey="HOME-hero"
-                title="Главное"
-                items={data.heroItems}
-                variant="wide"
-                showRating={false}
-                onFocusItem={focusMedia('Главное')}
-              />
-              <ContinueRow
-                rowKey="HOME-continue"
-                title="Продолжить просмотр"
-                entries={continueEntries}
-                onFocusEntry={(entry) => setFocused({ kind: 'entry', entry })}
-              />
-              <MediaRow
-                rowKey="HOME-digital"
-                title="Новинки в цифре"
-                items={data.digitalReleases}
-                onFocusItem={focusMedia('Новинки в цифре')}
-              />
-              <MediaRow
-                rowKey="HOME-trending"
-                title="Популярное за неделю"
-                items={data.trending}
-                onFocusItem={focusMedia('Популярное за неделю')}
-              />
-              <MediaRow
-                rowKey="HOME-topTv"
-                title="Лучшие сериалы"
-                items={data.topTv}
-                onFocusItem={focusMedia('Лучшие сериалы')}
-              />
-              <MediaRow
-                rowKey="HOME-anime"
-                title="Аниме"
-                items={data.anime}
-                onFocusItem={focusMedia('Аниме')}
-              />
-              <MediaRow
-                rowKey="HOME-topImdb"
-                title="Топ IMDb"
-                items={data.topImdb}
-                onFocusItem={focusMedia('Топ IMDb')}
-              />
-            </>
-          )}
-        </ScrollColumn>
-      </div>
-    </ScreenKeyContext.Provider>
+      </section>
+    </main>
   );
 }

@@ -34,7 +34,7 @@ export function genreLabels(genreIds: number[], limit = 2): string[] {
 
 export type RatingTone = 'good' | 'mid' | 'bad' | 'none';
 
-/** Цвет рейтинга как на сайте: зелёный ≥ 7, серый 5–6.9, красный < 5. */
+/** Цвет рейтинга как на сайте: зелёный >= 7, серый 5–6.9, красный < 5. */
 export function ratingTone(score: number | null | undefined): RatingTone {
   if (score === null || score === undefined || Number.isNaN(score) || score <= 0) return 'none';
   if (score >= 7) return 'good';
@@ -42,20 +42,16 @@ export function ratingTone(score: number | null | undefined): RatingTone {
   return 'bad';
 }
 
-export function titlePath(mediaType: MediaType, id: number): string {
-  return `/title/${mediaType}/${id}`;
-}
-
-export function playPath(
+export function watchPath(
   mediaType: MediaType,
   id: number,
   season?: number,
   episode?: number
 ): string {
   if (mediaType === 'tv' && season && episode) {
-    return `/play/tv/${id}?s=${season}&e=${episode}`;
+    return `/watch/tv/${id}?s=${season}&e=${episode}`;
   }
-  return `/play/${mediaType}/${id}`;
+  return `/watch/${mediaType}/${id}`;
 }
 
 export function pluralRu(n: number, one: string, few: string, many: string): string {

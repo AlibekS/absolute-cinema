@@ -3,25 +3,21 @@ import react from '@vitejs/plugin-react';
 import legacy from '@vitejs/plugin-legacy';
 
 /**
- * Сборка ТВ-интерфейса (Samsung Tizen 5.5+ ≈ Chromium 69).
+ * Сборка облегчённой ТВ-версии для браузеров LG (webOS) и Samsung (Tizen).
  *
- * Результат кладётся рядом с сайтом в `dist/tv/` и публикуется на GitHub Pages
- * вместе с ним (https://<user>.github.io/<repo>/tv/). Приложение-оболочка Tizen
- * из папки `tizen/` просто открывает эту страницу, поэтому обновления
- * интерфейса приезжают на телевизор без переустановки.
- *
- * - синтаксис понижается до Chromium 69 (optional chaining, ?? и т.д.);
- * - недостающие API (Object.fromEntries, String#replaceAll, globalThis…)
- *   добавляются полифилами core-js только там, где они реально используются.
+ * - Современный бандл: Chromium >= 64 (LG webOS 5+ / Samsung Tizen 5.5+, 2020–2026)
+ * - Legacy-фолбэк: Chromium >= 53 (популярные модели 2018–2019 на webOS 4 / Tizen 4–5)
+ * - @supabase/supabase-js выделяется Rollup в ленивый async-чанк только при динамическом import()
  */
 export default defineConfig({
   base: './',
   plugins: [
     react(),
     legacy({
-      modernTargets: ['chrome >= 69'],
+      targets: ['chrome >= 53'],
+      modernTargets: ['chrome >= 64'],
       modernPolyfills: true,
-      renderLegacyChunks: false,
+      renderLegacyChunks: true,
     }),
   ],
   build: {
@@ -30,8 +26,7 @@ export default defineConfig({
     emptyOutDir: false,
     assetsDir: 'tv/assets',
     sourcemap: false,
-    target: 'chrome69',
-    cssTarget: 'chrome69',
+    cssTarget: 'chrome61',
     rollupOptions: {
       input: 'tv/index.html',
     },

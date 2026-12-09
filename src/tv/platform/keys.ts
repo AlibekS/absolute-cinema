@@ -1,8 +1,5 @@
 /**
- * Коды кнопок пульта Samsung (Tizen) + обычной клавиатуры для отладки в браузере.
- * Стрелки и OK (13) Tizen отдаёт всегда; медиа- и цветные кнопки начинают
- * приходить только после tizen.tvinputdevice.registerKey() — это делает
- * оболочка из папки `tizen/`.
+ * Коды кнопок пультов Samsung (Tizen), LG (webOS) и обычной клавиатуры.
  */
 export const TV_KEYS = {
   LEFT: 37,
@@ -11,6 +8,7 @@ export const TV_KEYS = {
   DOWN: 40,
   ENTER: 13,
   BACK: 10009,
+  WEBOS_BACK: 461,
   EXIT: 10182,
   ESCAPE: 27,
   BACKSPACE: 8,
@@ -30,12 +28,18 @@ export const TV_KEYS = {
 
 export function isBackKey(event: KeyboardEvent): boolean {
   const code = event.keyCode;
-  if (code === TV_KEYS.BACK || code === TV_KEYS.ESCAPE) return true;
-  // Backspace = «Назад» только когда фокус не в поле ввода
+  if (
+    code === TV_KEYS.BACK ||
+    code === TV_KEYS.WEBOS_BACK ||
+    code === TV_KEYS.ESCAPE
+  ) {
+    return true;
+  }
+  // Backspace = «Назад» только когда фокус не в поле ввода / селекте
   if (code === TV_KEYS.BACKSPACE) {
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
-    return tag !== 'INPUT' && tag !== 'TEXTAREA';
+    return tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT';
   }
   return false;
 }
@@ -85,8 +89,6 @@ export const SHELL_MESSAGE = {
 /** Сообщить оболочке, что интерфейс загрузился (снимает экран загрузки). */
 export function notifyShellReady(): void {
   if (!isInsideTizenShell()) return;
-  // Оболочка открыта с file:// — конкретный targetOrigin указать нельзя,
-  // сообщение не содержит никаких данных.
   window.parent.postMessage({ type: SHELL_MESSAGE.READY }, '*');
 }
 

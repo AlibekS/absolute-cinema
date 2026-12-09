@@ -1,27 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   HashRouter,
   Navigate,
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useParams,
 } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import { SupabaseAuthBridge } from '../components/SupabaseAuthBridge';
+import { AdBlockGuideModal } from './components/AdBlockGuideModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { FocusGroup } from './components/Focusables';
-import { Sidebar, sidebarItemKey } from './components/Sidebar';
-import { isFocusInSidebar, keepSidebarFocusOnNextScreen, useGoBack } from './hooks';
-import { dispatchBack, exitApp, isBackKey, notifyShellReady } from './platform/keys';
+import { TvHeader } from './components/TvHeader';
+import { useGoBack } from './hooks';
+import {
+  dispatchBack,
+  exitApp,
+  isBackKey,
+  isInsideTizenShell,
+  notifyShellReady,
+} from './platform/keys';
+import { installSpatialNavigation } from './spatialNav';
+import { ensureCloudAuthInitialized, hasStoredSupabaseSession } from './tvStore';
 import { TvCatalogPage } from './pages/TvCatalogPage';
-import { TvDetailsPage } from './pages/TvDetailsPage';
 import { TvHomePage } from './pages/TvHomePage';
 import { TvLibraryPage } from './pages/TvLibraryPage';
-import { TvPlayerPage } from './pages/TvPlayerPage';
 import { TvSearchPage } from './pages/TvSearchPage';
+import { TvWatchPage } from './pages/TvWatchPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -33,45 +37,43 @@ const queryClient = new QueryClient({
   },
 });
 
-/** Новый тайтл = новый экземпляр страницы (сбрасываем выбранный сезон, трейлер и т.д.). */
-function DetailsRoute() {
+function WatchRoute({ onOpenAdGuide }: { onOpenAdGuide: () => void }) {
   const { type, id } = useParams();
-  return <TvDetailsPage key={`${type}-${id}`} />;
+  return <TvWatchPage key={`${type}-${id}`} onOpenAdGuide={onOpenAdGuide} />;
 }
 
-function PlayerRoute() {
+function LegacyWatchRedirect() {
   const { type, id } = useParams();
-  return <TvPlayerPage key={`${type}-${id}`} />;
-}
-
-function isFullscreenRoute(pathname: string): boolean {
-  return pathname.indexOf('/title/') === 0 || pathname.indexOf('/play/') === 0;
+  const location = useLocation();
+  const safeType = type === 'tv' ? 'tv' : 'movie';
+  return <Navigate to={`/watch/${safeType}/${id}${location.search}`} replace />;
 }
 
 function TvShell() {
   const location = useLocation();
-  const navigate = useNavigate();
   const goBack = useGoBack();
+  const [adGuideOpen, setAdGuideOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
-  const showSidebar = !isFullscreenRoute(location.pathname);
 
-  // Поведение «Назад», когда ни один экран/модалка его не перехватили
-  const fallbackRef = useRef<() => void>(() => undefined);
-  fallbackRef.current = () => {
-    if (!showSidebar) {
-      goBack();
-    } else if (!isFocusInSidebar()) {
-      setFocus('SIDEBAR');
-    } else if (location.pathname !== '/') {
-      keepSidebarFocusOnNextScreen();
-      navigate('/', { replace: true });
-      window.setTimeout(() => setFocus(sidebarItemKey('home')), 0);
-    } else {
-      setExitOpen(true);
+  useEffect(() => {
+    const cleanupSpatial = installSpatialNavigation();
+    notifyShellReady();
+
+    let cloudTimer: number | null = null;
+    if (hasStoredSupabaseSession()) {
+      cloudTimer = window.setTimeout(() => {
+        void ensureCloudAuthInitialized();
+      }, 800);
     }
-  };
 
-  // Диалог выхода не должен «переезжать» на другой экран
+    return () => {
+      cleanupSpatial();
+      if (cloudTimer !== null) {
+        window.clearTimeout(cloudTimer);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     setExitOpen(false);
   }, [location.pathname]);
@@ -79,18 +81,28 @@ function TvShell() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isBackKey(event)) return;
-      event.preventDefault();
-      if (!dispatchBack()) fallbackRef.current();
+      if (dispatchBack()) {
+        event.preventDefault();
+        return;
+      }
+      if (location.pathname !== '/') {
+        event.preventDefault();
+        goBack();
+      } else if (isInsideTizenShell()) {
+        event.preventDefault();
+        setExitOpen(true);
+      }
     };
+
     window.addEventListener('keydown', onKeyDown);
-    notifyShellReady();
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [location.pathname, goBack]);
 
   return (
-    <div className={`tv-app ${showSidebar ? 'has-sidebar' : ''}`}>
-      {showSidebar && <Sidebar />}
-      <FocusGroup focusKey="CONTENT" className="tv-content">
+    <div className="tv-app">
+      <TvHeader onOpenAdGuide={() => setAdGuideOpen(true)} />
+
+      <div className="tv-main">
         <Routes>
           <Route path="/" element={<TvHomePage />} />
           <Route path="/movies" element={<TvCatalogPage key="movies" section="movies" />} />
@@ -98,11 +110,20 @@ function TvShell() {
           <Route path="/anime" element={<TvCatalogPage key="anime" section="anime" />} />
           <Route path="/search" element={<TvSearchPage />} />
           <Route path="/my" element={<TvLibraryPage />} />
-          <Route path="/title/:type/:id" element={<DetailsRoute />} />
-          <Route path="/play/:type/:id" element={<PlayerRoute />} />
+          <Route
+            path="/watch/:type/:id"
+            element={<WatchRoute onOpenAdGuide={() => setAdGuideOpen(true)} />}
+          />
+          <Route path="/title/:type/:id" element={<LegacyWatchRedirect />} />
+          <Route path="/play/:type/:id" element={<LegacyWatchRedirect />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </FocusGroup>
+      </div>
+
+      <AdBlockGuideModal
+        isOpen={adGuideOpen}
+        onClose={() => setAdGuideOpen(false)}
+      />
 
       {exitOpen && (
         <ConfirmDialog
@@ -123,7 +144,6 @@ function TvShell() {
 export function TvApp() {
   return (
     <QueryClientProvider client={queryClient}>
-      <SupabaseAuthBridge />
       <HashRouter>
         <TvShell />
       </HashRouter>

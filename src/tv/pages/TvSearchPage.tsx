@@ -1,60 +1,39 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Delete, Languages, Space, Trash2 } from 'lucide-react';
+import { Delete, Keyboard, Languages, Space, Trash2 } from 'lucide-react';
 import { useDebounce } from '../../hooks/useDebounce';
 import { fetchHomePageData, searchMedia } from '../../services/tmdb';
-import type { MediaItem } from '../../types/media';
-import { FocusGroup, ScreenKeyContext, TvButton, TvCard } from '../components/Focusables';
-import { mediaCardKey } from '../components/MediaRow';
-import { ScrollColumn } from '../components/ScrollColumn';
-import { useInitialFocus } from '../hooks';
-import { mediaTypeLabel, ratingTone, tmdbImage, titlePath } from '../utils';
-
-const SCREEN = 'search';
+import { TvMediaGrid, type TvMediaGridItem } from '../components/TvMediaGrid';
 
 const RU_LETTERS = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'.split('');
 const EN_LETTERS = 'abcdefghijklmnopqrstuvwxyz'.split('');
 const DIGITS = '1234567890'.split('');
 
-/** Последний запрос живёт между заходами на экран (как в приложениях кинотеатров). */
-let lastQuery = '';
-
-function ResultsGrid({ items, title }: { items: MediaItem[]; title: string }) {
-  const navigate = useNavigate();
-  return (
-    <div className="tv-search__results">
-      <h2 className="tv-row__title">{title}</h2>
-      <FocusGroup focusKey="SEARCH-results" className="tv-grid">
-        {items.map((item) => (
-          <TvCard
-            key={`${item.mediaType}-${item.id}`}
-            focusKey={mediaCardKey('SEARCH', item)}
-            title={item.title}
-            caption={item.title}
-            subcaption={[item.releaseYear, mediaTypeLabel(item)].filter(Boolean).join(' · ')}
-            imageUrl={tmdbImage(item.posterPath, 'w342')}
-            badge={
-              item.voteAverage > 0
-                ? { text: item.voteAverage.toFixed(1), tone: ratingTone(item.voteAverage) }
-                : null
-            }
-            onSelect={() => navigate(titlePath(item.mediaType, item.id))}
-          />
-        ))}
-      </FocusGroup>
-    </div>
-  );
-}
-
 export function TvSearchPage() {
-  const [query, setQueryState] = useState(lastQuery);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlQuery = searchParams.get('q') ?? '';
+  const [inputValue, setInputValue] = useState(urlQuery);
+  const [page, setPage] = useState(1);
+  const [showKeyboard, setShowKeyboard] = useState(false);
   const [layout, setLayout] = useState<'ru' | 'en'>('ru');
-  const debounced = useDebounce(query.trim(), 450);
 
-  const setQuery = (next: string) => {
-    lastQuery = next;
-    setQueryState(next);
+  useEffect(() => {
+    setInputValue(urlQuery);
+    setPage(1);
+  }, [urlQuery]);
+
+  const debounced = useDebounce(inputValue.trim(), 350);
+
+  const updateQuery = (next: string) => {
+    setInputValue(next);
+    setPage(1);
+    const trimmed = next.trim();
+    if (trimmed) {
+      setSearchParams({ q: next }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   const { data: home } = useQuery({
@@ -63,77 +42,140 @@ export function TvSearchPage() {
     staleTime: 1000 * 60 * 10,
   });
 
-  const { data: results, isFetching } = useQuery({
-    queryKey: ['tv-search', debounced],
-    queryFn: () => searchMedia(debounced),
-    enabled: debounced.length >= 2,
+  const isSearchActive = debounced.length >= 2;
+
+  const { data: searchResults, isFetching } = useQuery({
+    queryKey: ['tv-search', debounced, page],
+    queryFn: () => searchMedia(debounced, page),
+    enabled: isSearchActive,
     staleTime: 1000 * 60 * 5,
   });
 
-  useInitialFocus(SCREEN, 'SEARCH-key-а', true);
+  const rawItems = isSearchActive
+    ? searchResults?.items ?? []
+    : home?.trending ?? [];
+
+  const gridItems: TvMediaGridItem[] = rawItems.map((item) => ({
+    id: item.id,
+    mediaType: item.mediaType,
+    title: item.title,
+    posterPath: item.posterPath,
+    releaseYear: item.releaseYear,
+    voteAverage: item.voteAverage,
+    genreIds: item.genreIds,
+    originalLanguage: item.originalLanguage,
+  }));
 
   const letters = layout === 'ru' ? RU_LETTERS : EN_LETTERS;
-  const showResults = debounced.length >= 2;
-  const items = showResults ? results?.items ?? [] : home?.trending ?? [];
 
-  let resultsTitle = 'Популярное сейчас';
-  if (showResults) {
-    if (isFetching && !results) resultsTitle = 'Ищем…';
-    else if (items.length === 0) resultsTitle = 'Ничего не нашлось';
-    else resultsTitle = `Результаты по запросу «${debounced}»`;
+  let headingText = 'Популярное сейчас';
+  if (isSearchActive) {
+    if (isFetching && !searchResults) {
+      headingText = `Ищем «${debounced}»…`;
+    } else if (searchResults?.matchedPerson) {
+      headingText = `Фильмография: ${searchResults.matchedPerson.name}`;
+    } else if (gridItems.length === 0) {
+      headingText = `По запросу «${debounced}» ничего не найдено`;
+    } else {
+      headingText = `Результаты: «${debounced}»`;
+    }
   }
 
   return (
-    <ScreenKeyContext.Provider value={SCREEN}>
-      <div className="tv-screen tv-search">
-        <div className="tv-search__keyboard">
-          <div className={`tv-search__field ${query ? '' : 'is-empty'}`}>
-            {query || 'Название, актёр…'}
-            <span className="tv-search__caret" />
-          </div>
-          <FocusGroup focusKey="SEARCH-keys" className="tv-keyboard">
-            {[...letters, ...DIGITS].map((ch) => (
-              <TvButton
-                key={ch}
-                focusKey={`SEARCH-key-${ch}`}
-                variant="key"
-                label={ch}
-                onSelect={() => setQuery(query + ch)}
-              />
-            ))}
-            <TvButton
-              focusKey="SEARCH-key-space"
-              variant="key"
-              className="tv-btn--wide"
-              icon={<Space size={28} />}
-              onSelect={() => setQuery(query.length > 0 && !/\s$/.test(query) ? `${query} ` : query)}
-            />
-            <TvButton
-              focusKey="SEARCH-key-backspace"
-              variant="key"
-              icon={<Delete size={28} />}
-              onSelect={() => setQuery(query.slice(0, -1))}
-            />
-            <TvButton
-              focusKey="SEARCH-key-clear"
-              variant="key"
-              icon={<Trash2 size={26} />}
-              onSelect={() => setQuery('')}
-            />
-            <TvButton
-              focusKey="SEARCH-key-layout"
-              variant="key"
-              icon={<Languages size={26} />}
-              label={layout === 'ru' ? 'EN' : 'RU'}
-              onSelect={() => setLayout(layout === 'ru' ? 'en' : 'ru')}
-            />
-          </FocusGroup>
-        </div>
-
-        <ScrollColumn className="tv-search__scroll" anchorTop={40} keepTopUntil={200}>
-          <ResultsGrid items={items} title={resultsTitle} />
-        </ScrollColumn>
+    <main className="tv-page">
+      <div className="tv-search-bar">
+        <input
+          type="search"
+          className="tv-input tv-search-bar__input"
+          value={inputValue}
+          onChange={(e) => updateQuery(e.target.value)}
+          placeholder="Введите название фильма, сериала или имя актёра…"
+          aria-label="Поисковый запрос"
+        />
+        {inputValue.length > 0 && (
+          <button
+            type="button"
+            className="tv-btn tv-btn--sm"
+            onClick={() => updateQuery('')}
+          >
+            <Trash2 size={18} />
+            <span className="tv-btn__text">Очистить</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className={`tv-btn tv-btn--sm ${showKeyboard ? 'is-active' : ''}`}
+          onClick={() => setShowKeyboard((prev) => !prev)}
+        >
+          <Keyboard size={18} />
+          <span className="tv-btn__text">Экранные буквы</span>
+        </button>
       </div>
-    </ScreenKeyContext.Provider>
+
+      {showKeyboard && (
+        <div className="tv-vk" aria-label="Экранная клавиатура">
+          <div className="tv-vk__keys">
+            {[...letters, ...DIGITS].map((ch) => (
+              <button
+                key={ch}
+                type="button"
+                className="tv-vk__key"
+                onClick={() => updateQuery(inputValue + ch)}
+              >
+                {ch}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="tv-vk__key tv-vk__key--wide"
+              onClick={() =>
+                updateQuery(
+                  inputValue.length > 0 && !/\s$/.test(inputValue)
+                    ? `${inputValue} `
+                    : inputValue
+                )
+              }
+              aria-label="Пробел"
+            >
+              <Space size={18} />
+            </button>
+            <button
+              type="button"
+              className="tv-vk__key tv-vk__key--wide"
+              onClick={() => updateQuery(inputValue.slice(0, -1))}
+              aria-label="Стереть символ"
+            >
+              <Delete size={18} />
+            </button>
+            <button
+              type="button"
+              className="tv-vk__key tv-vk__key--wide"
+              onClick={() => setLayout(layout === 'ru' ? 'en' : 'ru')}
+            >
+              <Languages size={16} />
+              <span>{layout === 'ru' ? 'EN' : 'RU'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="tv-section__head">
+        <h2 className="tv-section__title">{headingText}</h2>
+      </div>
+
+      <TvMediaGrid
+        items={gridItems}
+        page={isSearchActive ? page : 1}
+        totalPages={isSearchActive ? searchResults?.totalPages ?? 1 : 1}
+        onPageChange={isSearchActive ? setPage : undefined}
+        isLoading={isSearchActive && isFetching}
+        emptyText={
+          isSearchActive
+            ? 'Попробуйте другое название или проверьте раскладку.'
+            : 'Введите минимум 2 символа для поиска.'
+        }
+        maxItems={20}
+      />
+    </main>
   );
 }

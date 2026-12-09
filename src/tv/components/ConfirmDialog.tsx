@@ -1,7 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { getCurrentFocusKey, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useBackHandler } from '../hooks';
-import { FocusGroup, TvButton } from './Focusables';
 
 interface ConfirmDialogProps {
   title: string;
@@ -12,7 +10,7 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/** Модальное окно с двумя кнопками; фокус заперт внутри, «Назад» = отмена. */
+/** Модальное окно с нативными кнопками под курсор и пульт; «Назад» = отмена. */
 export function ConfirmDialog({
   title,
   text,
@@ -21,15 +19,16 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const previousFocusRef = useRef<string>('');
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    previousFocusRef.current = getCurrentFocusKey();
-    const timer = window.setTimeout(() => setFocus('DIALOG-cancel'), 0);
+    const previous = document.activeElement as HTMLElement | null;
+    const timer = window.setTimeout(() => cancelRef.current?.focus(), 0);
     return () => {
       window.clearTimeout(timer);
-      const previous = previousFocusRef.current;
-      if (previous) window.setTimeout(() => setFocus(previous), 0);
+      if (previous && typeof previous.focus === 'function') {
+        previous.focus();
+      }
     };
   }, []);
 
@@ -39,20 +38,32 @@ export function ConfirmDialog({
   });
 
   return (
-    <div className="tv-dialog">
-      <FocusGroup focusKey="DIALOG" isBoundary className="tv-dialog__box">
-        <h2 className="tv-dialog__title">{title}</h2>
-        {text && <p className="tv-dialog__text">{text}</p>}
-        <div className="tv-dialog__actions">
-          <TvButton focusKey="DIALOG-confirm" label={confirmLabel} onSelect={onConfirm} />
-          <TvButton
-            focusKey="DIALOG-cancel"
-            label={cancelLabel}
-            variant="primary"
-            onSelect={onCancel}
-          />
+    <div
+      className="tv-modal-backdrop"
+      data-tv-modal="true"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+    >
+      <div className="tv-modal">
+        <h2 className="tv-modal__title">{title}</h2>
+        {text && <p className="tv-modal__text">{text}</p>}
+        <div className="tv-modal__actions">
+          <button type="button" className="tv-btn" onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+          <button
+            ref={cancelRef}
+            type="button"
+            className="tv-btn tv-btn--primary"
+            onClick={onCancel}
+          >
+            {cancelLabel}
+          </button>
         </div>
-      </FocusGroup>
+      </div>
     </div>
   );
 }
